@@ -380,7 +380,7 @@ const SELLERS = [  // [name pattern, seller, page, owner]
 const sellerOf = plan => SELLERS.find(([pattern]) => pattern.test(plan));
 
 // ---- local hardware pricing (Filters → Local) ----
-// Presets store [id, label, vram GB, memory BW GB/s, marginal active decode wall W, unified memory].
+// Presets store [id, label, vram GB, spec-sheet memory BW GB/s, marginal active decode wall W, unified memory].
 // Marginal decode wall W is (typical sub-TDP active GPU draw - idle) / ~0.90 PSU efficiency, never raw TDP.
 const GPU_PRESETS = [
   ['rtx5090',     'RTX 5090 (32 GB)',              32, 1792, 475, false],
@@ -403,22 +403,45 @@ const GPU_PRESETS = [
   ['custom',      'Custom rig',                    24, 1000, 350, false],
 ];
 const GPU_BY_ID = new Map(GPU_PRESETS.map(p => [p[0], p]));
-const LOCAL_DEFAULT = { on: false, preset: 'rtx5090', name: 'RTX 5090 (32 GB)', count: 1, vram: 32, bw: 1792, watts: 475, cents: 15, prec: 'auto', spec: 1, ram: 0, ram_bw: 80, fitOnly: false };
-const LOCAL_PROMPT = 'Estimate my local LLM rig for BenchHub and reply with ONLY a single-line JSON object (no other text): {"name":"<rig label>","vram":<total GPU VRAM GB>,"bw":<effective memory bandwidth GB/s>,"watts":<marginal active decode wall watts above idle, factoring in power cap/undervolt>,"kwh":<electricity $/kWh>,"spec":<1.0 for plain decode, or ~1.5-1.7 if I use MTP/DSpark/DFlash>,"ram":<system RAM GB for CPU offload, or 0>,"ram_bw":<system RAM GB/s, e.g. 80>}. Ask me briefly first if you do not know my GPU, power cap, backend, or electricity rate.';
-const QUANTS = [['FP16', 16], ['Q8', 8.5], ['Q6', 6.5], ['Q4', 4.8]];
-let L = { ...LOCAL_DEFAULT, ...(store.get('aa-local') || {}) };
-const saveLocal = () => store.set('aa-local', L);
+// 17¢ is the US average residential rate (EIA, 2026). 64 GB of system RAM lets a big MoE spill its experts, as people run gpt-oss-120b on one card.
+const LOCAL_DEFAULT = { on: false, preset: 'rtx5090', name: 'RTX 5090 (32 GB)', count: 1, vram: 32, bw: 1792, watts: 475, cents: 17, prec: 'fit:Q4', spec: 1, ram: 64, ram_bw: 80, fitOnly: false, calModel: '', calQuant: 'Q4', calTps: 0 };
+const LOCAL_PROMPT = `I want to price running open-weight LLMs on my own hardware for BenchHub (lec312.github.io/benchhub). Interview me in at most five short questions, then reply with one line of JSON and nothing else.
+
+Ask about: my GPU model and how many; any power limit or undervolt; my system RAM; the app I run models in (LM Studio, llama.cpp, Ollama, vLLM, SGLang...) and whether it uses speculative decoding (MTP, EAGLE, a draft model); my electricity rate.
+
+Measure rather than guess:
+- Power: have me read the GPU's draw while a long reply is generating and again at idle. NVIDIA: nvidia-smi --query-gpu=power.draw --format=csv -lms 500 · Mac: sudo powermetrics --samplers gpu_power · AMD: rocm-smi --showpower. watts = (generating - idle) / 0.9 for the power supply's losses, summed over every GPU. It is not the power limit.
+- Rate: the total on my bill divided by the kWh it charges for, delivery and taxes included, converted to US dollars.
+- Speed, if I can: one model I run, its quantization, and its tokens per second with speculative decoding off.
+
+{"name":"short rig label","count":number of GPUs,"vram":GB per GPU (unified memory such as a Mac: what the GPU may use, about 75% of RAM),"bw":memory bandwidth per GPU in GB/s from the spec sheet (the peak figure, not a measured one),"watts":measured as above,"kwh":US dollars per kWh,"ram":system RAM in GB (0 on unified memory),"ram_bw":system RAM bandwidth in GB/s (dual-channel DDR5 is about 80),"speed":speed-up from speculative decoding (1 when off; MTP or EAGLE usually 1.3 to 1.8),"floor":lowest quantization I accept ("Q8","Q6","Q5","Q4","Q3" or "Q2"),"measured":{"model":"its name as Artificial Analysis lists it","quant":"e.g. Q4_K_M, NVFP4, MXFP4, FP8","tps":tokens per second} or null}`;
+// Bits per weight. GGUF from llama.cpp's quantize table (Q8_0 8.5, Q6_K 6.56, Q5_K_M ~5.7, Q4_K_M ~4.85, Q3_K_M 3.91, Q2_K ~3.2);
+// NVFP4 is 4 + 8/16 (an FP8 scale per 16), MXFP4 4 + 8/32 (an E8M0 scale per 32); 4-bit AWQ/GPTQ with group-128 scales about 4.25.
+const FORMATS = { BF16: 16, FP8: 8, Q8: 8.5, Q6: 6.56, Q5: 5.7, Q4: 4.85, NVFP4: 4.5, MXFP4: 4.25, AWQ: 4.25, Q3: 3.91, Q2: 3.2 };
+const LADDER = ['Q8', 'Q6', 'Q5', 'Q4', 'Q3', 'Q2'];  // best fit, highest first: Q8 is within noise of full precision
+// What a model ships as when it is not BF16, in its checkpoint's bits per weight: no quantization is priced above it.
+const NATIVE = [[/^gpt-oss-120b/, 'MXFP4', 4.46], [/^gpt-oss-20b/, 'MXFP4', 5.25], [/^deepseek[- ](v3|r1)/, 'FP8', 8],
+  [/^kimi k2(\.[5-9]| thinking)/, 'INT4', 4.6], [/^kimi k2/, 'FP8', 8], [/^minimax[- ]m2/, 'FP8', 8]];
+const baseName = name => name.toLowerCase().replace(/\s*\(.*$/, '');  // "gpt-oss-20b (High)" is the weights "gpt-oss-20b"
+const nativeOf = r => { const n = baseName(r.name), hit = NATIVE.find(([pattern]) => pattern.test(n)); return hit ? [hit[1], hit[2]] : ['BF16', 16]; };
+const FORMAT_NAMES = [[/nvfp4/, 'NVFP4'], [/mxfp4/, 'MXFP4'], [/fp8|int8|w8a8/, 'FP8'], [/bf16|fp16|\bf16/, 'BF16'], [/awq|gptq|int4|w4a16/, 'AWQ'],
+  [/q8/, 'Q8'], [/q6/, 'Q6'], [/q5/, 'Q5'], [/q4/, 'Q4'], [/q3/, 'Q3'], [/q2/, 'Q2']];
+const fmtOf = s => FORMAT_NAMES.find(([pattern]) => pattern.test(String(s ?? '').toLowerCase()))?.[1];  // "IQ4_XS", "Q4_K_M" are Q4
+// KV cache per token of context, GB: 2 (K and V) x layers x KV heads x head size x 2 bytes is 74 to 330 KB on today's open models,
+// about 40 KB x sqrt(active billions). A model must fit with a 32k context beside it; a decode step reads about 4k of it.
+const kvPerToken = active => 40e-6 * Math.sqrt(active), KV_FIT = 32768, KV_READ = 4096;
+const gangOf = n => 1 + 0.75 * (n - 1);  // tensor-parallel: each added GPU brings about 3/4 of one more card's bandwidth
+let L = { ...LOCAL_DEFAULT, ...(store.get('aa-rig') || {}) };  // a new key: 'aa-local' held the old precision names and no RAM
+const saveLocal = () => store.set('aa-rig', L);
 function applyPreset(id, count = L.count) {
   const p = GPU_BY_ID.get(id) ?? GPU_BY_ID.get('custom');
   L.preset = p[0];
+  if (p[0] === 'custom') return;
   L.count = p[5] ? 1 : Math.max(1, +count || 1);
-  if (p[0] !== 'custom') {
-    const scaleBw = L.count === 1 ? 1 : L.count === 2 ? 1.75 : 3.1;
-    L.name = (L.count > 1 ? `${L.count}× ` : '') + p[1];
-    L.vram = Math.round(p[2] * L.count);
-    L.bw = Math.round(p[3] * scaleBw);
-    L.watts = Math.round(p[4] * L.count);
-  }
+  L.name = (L.count > 1 ? `${L.count}× ` : '') + p[1];
+  L.vram = Math.round(p[2] * L.count);
+  L.bw = Math.round(p[3] * gangOf(L.count));
+  L.watts = Math.round(p[4] * L.count);
 }
 function parseLocalPaste(raw) {
   const text = raw.trim();
@@ -426,23 +449,27 @@ function parseLocalPaste(raw) {
   const jm = text.match(/\{[\s\S]*\}/);
   if (jm) {
     try {
-      const o = JSON.parse(jm[0]);
+      const o = JSON.parse(jm[0]), num = v => v === null || v === '' || !Number.isFinite(+v) || +v < 0 ? undefined : +v;
+      const n = Math.max(1, Math.round(num(o.count) || 1)), kwh = num(o.kwh), speed = num(o.speed ?? o.spec), m = o.measured;
       if (o.name) L.name = String(o.name).slice(0, 60);
-      if (Number.isFinite(+o.vram) && +o.vram > 0) L.vram = +o.vram;
-      if (Number.isFinite(+o.bw) && +o.bw > 0) L.bw = +o.bw;
-      if (Number.isFinite(+o.watts) && +o.watts >= 0) L.watts = +o.watts;
-      if (Number.isFinite(+o.kwh) && +o.kwh >= 0) L.cents = +o.kwh <= 2 ? +(+o.kwh * 100).toFixed(2) : +o.kwh;
-      else if (Number.isFinite(+o.cents) && +o.cents >= 0) L.cents = +o.cents;
-      if (Number.isFinite(+(o.spec ?? o.eff)) && +(o.spec ?? o.eff) > 0) L.spec = +(o.spec ?? o.eff);
-      if (Number.isFinite(+o.ram) && +o.ram >= 0) L.ram = +o.ram;
-      if (Number.isFinite(+o.ram_bw) && +o.ram_bw > 0) L.ram_bw = +o.ram_bw;
-      L.preset = 'custom'; L.count = 1; L.on = true;
+      L.count = n;
+      if (num(o.vram)) L.vram = Math.round(num(o.vram) * n);  // the prompt asks per GPU
+      if (num(o.bw)) L.bw = Math.round(num(o.bw) * gangOf(n));
+      if (num(o.watts) !== undefined) L.watts = num(o.watts);
+      if (kwh !== undefined) L.cents = kwh <= 2 ? +(kwh * 100).toFixed(2) : kwh;
+      else if (num(o.cents) !== undefined) L.cents = num(o.cents);
+      if (speed) L.spec = speed;
+      if (num(o.ram) !== undefined) L.ram = num(o.ram);
+      if (num(o.ram_bw)) L.ram_bw = num(o.ram_bw);
+      if (LADDER.includes(fmtOf(o.floor))) L.prec = 'fit:' + fmtOf(o.floor);
+      if (m?.model && num(m.tps)) Object.assign(L, { calModel: String(m.model).slice(0, 80), calQuant: fmtOf(m.quant) ?? 'Q4', calTps: num(m.tps) });
+      L.preset = 'custom'; L.on = true;
       return true;
     } catch {}
   }
   // Shorthand like "5090, 400W, 15c" or "2x 4090 18c"
   const low = text.toLowerCase();
-  const cnt = +(low.match(/\b([124])\s*[x×]\b/)?.[1] || low.match(/\b[x×]\s*([124])\b/)?.[1] || 1);
+  const cnt = +(low.match(/\b([1-8])\s*[x×]\b/)?.[1] || low.match(/\b[x×]\s*([1-8])\b/)?.[1] || 1);
   const match = GPU_PRESETS.find(([id, lbl]) => id !== 'custom' && (low.includes(id.replace('_', ' ')) || low.includes(lbl.toLowerCase().split(' (')[0].replace(/^rtx |^mac |^rx /, ''))));
   if (match) applyPreset(match[0], cnt);
   const wm = low.match(/(\d+(?:\.\d+)?)\s*w\b/);
@@ -452,45 +479,63 @@ function parseLocalPaste(raw) {
   if (match || wm || cm) { L.on = true; return true; }
   return false;
 }
-function estimateLocal(r) {
+let calib = 1, calibNote = '';  // measured ÷ estimated tok/s on the model the user timed: it scales every estimate to their rig
+// force: a format to price at whatever fits, for timing one model; otherwise L.prec ('fit:Q4': the best that fits, down to Q4; 'is:NVFP4')
+function estimateLocal(r, force) {
   if (!r.open || !(r.params > 0)) return null;
-  const params = r.params, isMoe = r.active > 0 && r.active < params, active = isMoe ? r.active : params;
-  const vram = Math.max(1, +L.vram || 24), bwEff = Math.max(10, +L.bw || 1000) * 0.75;
-  const usable = Math.max(1, vram - Math.min(2, vram * 0.12) - 1.5);  // OS/CUDA + KV buffer
-  const list = L.prec === 'lossless' ? QUANTS.slice(0, 2) : L.prec === 'q4' ? QUANTS.slice(3) : QUANTS;
-  let chosen = list.find(([, bpw]) => params * bpw / 8 <= usable), ramFrac = 0;
-  if (!chosen) {
-    if (!(L.ram > 0)) return null;
-    const fallback = list[list.length - 1], wGb = params * fallback[1] / 8;
-    if (wGb > usable + +L.ram) return null;
-    chosen = fallback;
-    ramFrac = Math.max(0, 1 - usable / wGb);
+  const params = r.params, isMoe = r.active > 0 && r.active < params, active = isMoe ? r.active : params, nat = nativeOf(r);
+  const vram = Math.max(1, +L.vram || 24), bwEff = Math.max(10, +L.bw || 1000) * 0.75, kv = kvPerToken(active);
+  const usable = Math.max(0, vram - Math.min(2, vram * 0.12) - 1 - KV_FIT * kv);  // OS and display, runtime buffers, a 32k context
+  const ramGb = GPU_BY_ID.get(L.preset)?.[5] ? 0 : Math.max(0, +L.ram || 0), spare = ramGb - Math.min(8, ramGb / 4);  // what the OS leaves
+  const [mode, want] = (force ? 'is:' + force : L.prec).split(':');
+  const names = mode === 'fit' ? LADDER.slice(0, LADDER.indexOf(want) + 1) : [want === 'native' ? nat[0] : want];
+  const formats = names.map(f => f === nat[0] || FORMATS[f] > nat[1] ? nat : [f, FORMATS[f]]);
+  let chosen = formats.find(([, bpw]) => params * bpw / 8 <= usable), ramFrac = 0;
+  if (!chosen && force) chosen = formats[0];  // the user ran it, so it fits their context
+  if (!chosen) {  // spill the leanest allowed format into system RAM
+    const lean = formats[formats.length - 1], wGb = params * lean[1] / 8;
+    if (!(spare > 0) || wGb > usable + spare) return null;
+    chosen = lean;
+    ramFrac = 1 - usable / wGb;
   }
   const [q, bpw] = chosen, wGb = params * bpw / 8, activeGb = active * bpw / 8;
-  const kvRead = 0.08 * Math.sqrt(params);  // average mid-context KV read per token
-  const tVram = (activeGb * (1 - ramFrac) + kvRead) / bwEff;
+  const tVram = (activeGb * (1 - ramFrac) + KV_READ * kv) / bwEff;
   const tRam = ramFrac > 0 ? (activeGb * ramFrac) / Math.max(10, +L.ram_bw || 80) : 0;
   const tOvh = isMoe ? 0.0022 : 0.0015;  // kernel launch / MoE router latency floor
   const tBase = tVram + tRam + tOvh;
-  const tps = Math.max(0.5, (+L.spec || 1) / tBase);
-  const busy = Math.min(1, (tVram / tBase) * 0.95 + 0.15);
-  const watts = Math.max(0, (+L.watts || 0) * busy);
+  const tps = Math.max(0.5, (force ? 1 : (+L.spec || 1) * calib) / tBase);
+  // A decoding GPU draws near its limit even when memory is not the bottleneck (an RTX 5090 decoding Inkling 2 Mini at 400 W drew
+  // 383 to 391 W), so its draw falls only while it waits on system RAM, and the CPU streaming the spilled weights adds about 60 W.
+  const watts = Math.max(0, (+L.watts || 0) * (tVram + tOvh) / tBase + 60 * tRam / tBase);
   const kwh = Math.max(0, (+L.cents || 0) / 100);
-  const priceOut = (watts * kwh) / (3.6 * tps);  // $/M output tokens
+  const priceOut = (watts * kwh) / (3.6 * tps);  // $/M output tokens: W x $/kWh / (3.6 x tok/s)
   const cost = r.out_tokens > 0 ? priceOut * (r.out_tokens / 1e6) : undefined;
-  const offl = ramFrac > 0 ? ` · ${Math.round(ramFrac * 100)}% RAM` : '';
-  const note = `Local · ${q}${offl} · ~${Math.round(tps)} tok/s · ${Math.round(watts)}W @ ${+L.cents}¢/kWh · ${wGb.toFixed(1)} GB`;
+  const offl = ramFrac > 0 ? ` · ${Math.round(ramFrac * 100)}% in RAM` : '';
+  const gang = L.count > 1 ? ` · ${L.count} GPUs tensor-parallel` : '';
+  const lossy = bpw < 4 && q !== nat[0] ? ` · AA scored it at ${nat[0]}: expect a lower score` : '';  // below 4 bits quality falls off
+  const note = `Local · ${q}${offl} · ~${Math.round(tps)} tok/s · ${Math.round(watts)}W @ ${+L.cents}¢/kWh · ${wGb.toFixed(1)} GB${gang}${lossy}`;
   return { q, tps, watts, priceOut, cost, note };
+}
+function calibrate() {
+  calib = 1; calibNote = '';
+  const want = String(L.calModel || '').trim().toLowerCase();
+  if (!want || !(+L.calTps > 0)) return;
+  const open = rows.filter(r => r.open && r.params > 0);
+  const r = open.find(r => baseName(r.name) === want) ?? open.find(r => r.name.toLowerCase().startsWith(want));
+  if (!r) { calibNote = 'model not found'; return; }
+  calib = Math.min(3, Math.max(1 / 3, +L.calTps / estimateLocal(r, FORMATS[L.calQuant] ? L.calQuant : 'Q4').tps));
+  calibNote = `speeds ×${calib.toFixed(2)}`;
 }
 const isCostCol = k => k === 'cost' || k === 'run_cost' || k === 'price_out' || k === 'sub_cost' || k === 'sub_run' || k === 'local_cost' || k === 'local_price' || /\.(\$s?)$/.test(k);
 
-let localFitCount = 0;
+let localFitCount = 0, localPriced = 0;
 function applyPlans() {
   dataVersion++;
   searchText.clear();
   presence.clear();
   cellCache = new WeakMap();
-  localFitCount = 0;
+  localFitCount = localPriced = 0;
+  calibrate();
   for (const r of [...rows, ...ecis]) {
     if (!r._api) {
       r._api = { cost: r.cost, run_cost: r.run_cost, price_out: r.price_out };
@@ -511,7 +556,7 @@ function applyPlans() {
     r.localFit = !!loc;
     r.localUsed = false;
     if (loc) {
-      if (rows.includes(r)) localFitCount++;
+      if (rows.includes(r)) { localFitCount++; if (loc.cost !== undefined) localPriced++; }
       r.local_tps = loc.tps; r.local_price = loc.priceOut; r.local_q = loc.q; r.localNote = loc.note;
       if (loc.cost !== undefined) r.local_cost = loc.cost; else delete r.local_cost;
       if (L.on) {
@@ -2447,13 +2492,18 @@ function drawLocal() {
   document.querySelectorAll('[data-loc]').forEach(el => {
     const k = el.dataset.loc;
     if (el.type === 'checkbox') el.checked = !!L[k];
-    else if (document.activeElement !== el) el.value = L[k] ?? '';
+    else if (document.activeElement !== el) el.value = k === 'calTps' && !L[k] ? '' : L[k] ?? '';
   });
-  const countEl = document.querySelector('[data-loc="count"]');
-  if (countEl) countEl.disabled = !!GPU_BY_ID.get(L.preset)?.[5];
+  if (!$('locmodels').options.length) $('locmodels').innerHTML = [...new Set(rows.filter(r => r.open && r.params > 0).map(r => r.name.replace(/\s*\(.*$/, '')))]
+    .sort().map(n => `<option value="${esc(n)}">`).join('');
+  const unified = !!GPU_BY_ID.get(L.preset)?.[5];
+  document.querySelector('[data-loc="count"]').disabled = unified || L.preset === 'custom';  // a custom rig's VRAM and bandwidth are its totals
+  document.querySelector('[data-loc="ram"]').disabled = unified;
   setText($('locbadge'), L.on ? 'ON' : '');
-  const openTotal = rows.filter(r => r.open).length;
-  setText($('locsum'), `${localFitCount} of ${openTotal} open models fit ${L.name} (${L.vram} GB VRAM${L.ram > 0 ? ` + ${L.ram} GB RAM` : ''}, ${L.bw} GB/s, ${L.watts}W @ ${L.cents}¢/kWh${L.spec !== 1 ? `, ${L.spec}× spec` : ''}).`);
+  setText($('locsum'), `${localFitCount} fit · ${localPriced} priced per task`);
+  setAttr($('locsum'), 'title', `${localFitCount} of ${rows.filter(r => r.open).length} open models fit ${L.name}. A price per task needs the output tokens a task takes, `
+    + `which Artificial Analysis gives for ${localPriced} of them; the rest get Local $/M and tok/s.`);
+  setText($('loccal'), calibNote);
 }
 function drawViews(note = '') {
   const names = Object.keys(store.get('aa-views') ?? {});
@@ -2723,10 +2773,12 @@ reset: () => { for (const k of ['q', 'open', 'reasoning', 'retired', 'efforts', 
   rmview: el => { const all = { ...store.get('aa-views') }; delete all[el.dataset.id]; store.set('aa-views', all); drawViews(); return false; },
   locprompt: () => {
     Promise.resolve().then(() => navigator.clipboard.writeText(LOCAL_PROMPT))
-      .then(() => UX.toast('Prompt copied — paste it into your LLM, then paste its JSON line below'), () => UX.toast('Could not access clipboard'));
+      .then(() => UX.toast('Prompt copied: paste it into your LLM, answer its questions, then paste its reply here'), () => UX.toast('Could not access clipboard'));
     return false;
   },
-  locreset: () => { L = { ...LOCAL_DEFAULT }; saveLocal(); applyPlans(); },
+  locreset: () => { L = { ...LOCAL_DEFAULT, on: L.on, fitOnly: L.fitOnly }; saveLocal(); applyPlans(); },  // the rig, not whether it is used
+  lochint: el => { for (const p of document.querySelectorAll('.lochelp')) setHidden(p, p.dataset.hint !== el.dataset.id || !p.hidden); return false; },
+  copycode: el => (Promise.resolve().then(() => navigator.clipboard.writeText(el.textContent)).then(() => UX.toast('Copied'), () => UX.toast('Could not access clipboard')), false),
 };
 
 // What an action took away, said with a button to bring it back.
