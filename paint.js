@@ -1389,7 +1389,8 @@ const Paint = (() => {
     const run = runs.get(scene);
     if (!run) return null;
     const now = run.moving && run.last ? run.last : performance.now();
-    const t = run.moving && run.t0 !== null ? Math.max(0, (now - run.t0) / 1000 * timing.speed) : 10;
+    // If moving and t0 is null (redirected before first painted frame), evaluate at t = 0, NEVER settled (10)!
+    const t = run.moving ? (run.t0 !== null ? Math.max(0, (now - run.t0) / 1000 * timing.speed) : 0) : 10;
     return { scene, run, t };
   }
 
@@ -1694,7 +1695,10 @@ const Paint = (() => {
 
     if (!changed) return;
     run.moving = true;
-    run.t0 = null; // locked cleanly to the first rAF paint timestamp!
+    // If redirecting mid-flight, anchor t0 to the previous frame's paint timestamp so the next frame's
+    // shutter integral stitches seamlessly to the end of the previous frame with zero temporal gap!
+    run.t0 = oldRun.moving && oldRun.last ? oldRun.last : null;
+    run.last = oldRun.moving && oldRun.last ? oldRun.last : 0;
     touch(scene);
   }
 
@@ -2730,7 +2734,7 @@ const Paint = (() => {
     if (prev && prev.scene && timing.smooth && scene.sameMode && prev.scene.items.length && scene.items.length) {
       const old = prev.scene;
       const now = prev.moving && prev.last ? prev.last : performance.now();
-      const oldT = prev.moving && prev.t0 !== null ? Math.max(0, (now - prev.t0) / 1000 * timing.speed) : 10;
+      const oldT = prev.moving ? (prev.t0 !== null ? Math.max(0, (now - prev.t0) / 1000 * timing.speed) : 0) : 10;
       const oldMap = new Map();
       for (const b of old.items) oldMap.set(b.slug, { b, st: evalBarState(b, prev.items.get(b.slug), oldT, old) });
       const newSlugs = new Set(scene.items.map(b => b.slug));
@@ -2780,7 +2784,9 @@ const Paint = (() => {
       items: itemsMap,
       ghosts,
       moving,
-      t0: null, last: 0, propLast: 0,
+      t0: moving && prev?.moving && prev.last ? prev.last : null,
+      last: moving && prev?.moving && prev.last ? prev.last : 0,
+      propLast: prev?.propLast ?? 0,
       hovered: prev?.hovered ?? null,
       dirty: true, busy: moving,
     };

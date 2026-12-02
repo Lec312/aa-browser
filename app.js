@@ -778,14 +778,14 @@ function bigChart(x, y, peeking) {
   const before = UX.places(prior);  // where each dot is now, for the new drawing to move them from
   if (!drawing) drawing = chartOf(x, y, true, { size: [dims.w, dims.h], zoom: peeking ? null : S.zoom, key });
   looked.set(key, drawing);
-  if (looked.size > 24) looked.delete(looked.keys().next().value);
+  if (looked.size > 128) looked.delete(looked.keys().next().value);
   Paint.mount(host, drawing, `${COL.get(y).l} against ${COL.get(x).l}: ${drawing.shown ?? 0} models`);
   drawn.set(host, drawing);
   UX.glide(host, before);
-  if (!peeking) warm();
+  if (!peeking && !scrubbing) warm();
   return drawing;
 }
-// The charts a step or two away are drawn while the page is idle, so that stepping to one finds it ready.
+// The charts nearby are drawn while the page is idle, so that scrubbing or stepping finds them ready.
 let warming = 0;
 const idly = window.requestIdleCallback ? window.requestIdleCallback.bind(window) : run => setTimeout(() => run({ timeRemaining: () => 8 }), 40);
 function warm() {
@@ -794,7 +794,7 @@ function warm() {
     warming = 0;
     const at = stepAt();
     if (at < 0 || S.bars || walk.length < 2) return;
-    for (const by of [1, -1, 2, -2]) {
+    for (const by of [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]) {
       if (deadline.timeRemaining() < 1) return warm();
       const t = walk[(at + by + walk.length) % walk.length], key = bigKey(t.x, t.y, null);
       if (!looked.has(key) && !(t.x === S.x && t.y === S.y)) looked.set(key, chartOf(t.x, t.y, true, { size: [dims.w, dims.h], zoom: null, key }));
@@ -1167,13 +1167,73 @@ function fitLegend() {
   if (!fit.hidden) setText(more, fit.text);
 }
 
-// Resting on a small chart draws it large, until the pointer moves on; a click keeps it.
-let peekTimer = 0, onStage = '', waiting = '';
+// Resting on or scrolling a small chart draws it large; a click keeps it.
+// Scrolling over #shelf transitions IMMEDIATELY (zero debounce, zero mouse movement required) through EVERY
+// benchmark that crosses under the pointer using cached O(log N) tile geometry (zero elementFromPoint / layout).
+let peekTimer = 0, onStage = '', waiting = '', peekedTile = null, scrubbing = false;
+let tileBoxes = null, shelfRect = null;
+const forgetTiles = () => { tileBoxes = null; shelfRect = null; };
+function ensureTileBoxes() {
+  if (tileBoxes) return tileBoxes;
+  const shelf = $('shelf'), sr = shelf.getBoundingClientRect();
+  shelfRect = { left: sr.left, top: sr.top, right: sr.right, bottom: sr.bottom, width: sr.width, height: sr.height };
+  const baseX = sr.left - shelf.scrollLeft, baseY = sr.top - shelf.scrollTop;
+  tileBoxes = [];
+  for (const el of $('tiles').children) {
+    if (!el.classList.contains('tile')) continue;
+    const r = el.getBoundingClientRect();
+    tileBoxes.push({ el, l: r.left - baseX, r: r.right - baseX, t: r.top - baseY, b: r.bottom - baseY });
+  }
+  return tileBoxes;
+}
+function tileIdxAtPoint(clientX, clientY) {
+  const boxes = ensureTileBoxes();
+  if (!boxes.length || !shelfRect) return -1;
+  const shelf = $('shelf');
+  const sx = clientX - shelfRect.left + shelf.scrollLeft;
+  const sy = clientY - shelfRect.top + shelf.scrollTop;
+  // Binary search by left edge `l` (tiles are laid out left-to-right; columns hold 1..5 stacked rows)
+  let lo = 0, hi = boxes.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (boxes[mid].l <= sx) lo = mid; else hi = mid - 1;
+  }
+  // Scan the matching column (up to 6 rows back from `lo`)
+  for (let i = lo; i >= Math.max(0, lo - 6); i--) {
+    const b = boxes[i];
+    if (b.r < sx - 1) break;
+    if (sx >= b.l && sx <= b.r && sy >= b.t && sy <= b.b) return i;
+  }
+  return -1;
+}
+function tileAtPoint(clientX, clientY) {
+  const i = tileIdxAtPoint(clientX, clientY);
+  return i >= 0 ? tileBoxes[i].el : null;
+}
+function tileCenterX(idx) {
+  const boxes = ensureTileBoxes(), b = boxes[idx];
+  return b && shelfRect ? (b.l + b.r) * 0.5 - shelfRect.width * 0.5 : null;
+}
+function markPeek(tile) {
+  if (tile === peekedTile) return;
+  if (peekedTile) peekedTile.classList.remove('peeking');
+  peekedTile = tile?.classList?.contains('tile') ? tile : null;
+  if (peekedTile) peekedTile.classList.add('peeking');
+}
 // The horizontal metric chosen is authoritative: a grid tile (one on the usual x, or the chosen one) is charted on the chosen `bx` whenever
 // this benchmark has it, whatever x the tile was drawn with; a benchmark without it falls back to the tile's own (the usual one).
 const wanted = (x, y) => (x === DEFAULT.bx || x === S.bx) && x !== S.bx && S.bx !== y && have(poolOf(S.bx, y), S.bx, y) >= SPARSE ? S.bx : x;
-function peek(tile) {
+function peek(tile, instant = false) {
   const y = tile?.dataset.y ?? S.y, x = tile ? wanted(tile.dataset.x, y) : S.x, key = `${x} ${y}`;
+  markPeek(tile);
+  if (instant) {
+    clearTimeout(peekTimer);
+    waiting = key;
+    if (key === onStage) return;
+    drawLarge(x, y);
+    onStage = key;
+    return;
+  }
   if (key === waiting) return;  // already on its way
   clearTimeout(peekTimer);
   waiting = key;
@@ -1181,23 +1241,57 @@ function peek(tile) {
   peekTimer = setTimeout(() => {
     drawLarge(x, y);
     onStage = key;
-  }, tile ? 33 : 38);
+  }, tile ? 24 : 32);
 }
 const CHART_LINKS = '.tile, [data-act="chart"]';
-let resting = null, wheeled = 0;  // where the mouse is on the grid, and when its wheel last turned there
+let resting = null, wheeled = 0, shelfPeekIdx = -1, shelfTargetIdx = -1, shelfChase = 0, shelfSynced = false;
+function stopShelfChase() { cancelAnimationFrame(shelfChase); shelfChase = 0; shelfPeekIdx = shelfTargetIdx = -1; }
+function stepShelfChase() {
+  shelfChase = 0;
+  if (scrubbing || shelfTargetIdx < 0 || !tileBoxes?.length) return stopShelfChase();
+  const boxes = tileBoxes;
+  if (shelfPeekIdx < 0 || shelfPeekIdx >= boxes.length) {
+    shelfPeekIdx = shelfTargetIdx;
+  } else if (shelfPeekIdx !== shelfTargetIdx) {
+    const dir = Math.sign(shelfTargetIdx - shelfPeekIdx);
+    const rowY = boxes[shelfTargetIdx].t;
+    // Advance strictly to the very next tile on the same horizontal row so fast flings NEVER skip a benchmark!
+    let next = shelfPeekIdx + dir;
+    while (next !== shelfTargetIdx && Math.abs(boxes[next].t - rowY) > 8) next += dir;
+    shelfPeekIdx = next;
+  }
+  const b = boxes[shelfPeekIdx];
+  if (b) peek(b.el, true);
+  if (shelfPeekIdx !== shelfTargetIdx) shelfChase = requestAnimationFrame(stepShelfChase);
+}
+$('shelf').addEventListener('pointerenter', e => {
+  if (e.pointerType === 'touch') return;
+  shelfSynced = false;
+  resting = { clientX: e.clientX, clientY: e.clientY };
+});
 $('shelf').addEventListener('pointermove', e => {
   if (e.pointerType === 'touch') return;
-  resting = e;
+  shelfSynced = false;
+  resting = { clientX: e.clientX, clientY: e.clientY };
+  stopShelfChase();
   peek(e.target.closest(CHART_LINKS));
 });
 $('shelf').addEventListener('pointerleave', e => {
   if (e.pointerType === 'touch') return;
   resting = null;
+  stopShelfChase();
   peek(null);
 });
-// a chart the wheel brings under the mouse is shown large, as if the mouse had moved onto it
+// Every frame the shelf scrolls (wheel, spring glide, touchpad, scrollbar): immediately simulate EVERY
+// benchmark that crosses under the pointer — ZERO mouse movement, ZERO debounce, ZERO skipped tiles!
 $('shelf').addEventListener('scroll', () => {
-  if (resting && performance.now() - wheeled < 500) peek(document.elementFromPoint(resting.clientX, resting.clientY)?.closest(CHART_LINKS));
+  if (scrubbing || shelfSynced) return;
+  const idx = resting ? tileIdxAtPoint(resting.clientX, resting.clientY)
+    : (shelfScroll.active() || performance.now() - wheeled < 800) && shelfRect ? tileIdxAtPoint(shelfRect.left + Math.min(110, shelfRect.width * 0.25), shelfRect.top + shelfRect.height * 0.5)
+    : -1;
+  if (idx < 0) return;  // hold current benchmark across category headings/gaps instead of snapping back
+  shelfTargetIdx = idx;
+  if (!shelfChase) stepShelfChase();
 }, { passive: true });
 
 // Esc in the emptied benchmark search puts the grid away
@@ -1344,10 +1438,15 @@ function scroller(box, { axis = 'y', stops, notch = 3, cache = true, onwheel, wh
     }
   };
   box.addEventListener('wheel', wheel, { passive: false });
-  return { go, jump, stop, snap, wheel };
+  return { go, jump, stop, snap, wheel, active: () => !!frame };
 }
 // the chart, with the heading before it when it starts a category, is one step along the strip
-const shelfScroll = scroller($('shelf'), { axis: 'x', notch: 1, onwheel: () => { wheeled = performance.now(); },
+const shelfScroll = scroller($('shelf'), { axis: 'x', notch: 1, onwheel: e => {
+    wheeled = performance.now();
+    shelfSynced = false;
+    chartScrub.stop();
+    if (e && Number.isFinite(e.clientX)) resting = { clientX: e.clientX, clientY: e.clientY };
+  },
   fast: true,
   stops: stopsOf($('shelf'), () => [...$('tiles').querySelectorAll('.tile')].map(t => t.previousElementSibling?.tagName === 'H3' ? t.previousElementSibling : t), 'x') });
 for (const id of ['lessbtn', 'morebtn']) $(id).addEventListener('wheel', shelfScroll.wheel, { passive: false });
@@ -1409,11 +1508,11 @@ $('grip').addEventListener('pointerdown', e => {
 });
 $('grip').addEventListener('dblclick', () => { if (sheetMode() !== 'strip') { ACTIONS.expand(); render(true); } });
 
-// ---- stepping the large chart through the charts in the grid ----
-let walk = [];
-const stepAt = () => walk.findIndex(t => t.x === S.x && t.y === S.y);
-function drawStepper() {
-  const at = stepAt(), hide = walk.length < 2 ? 'hidden' : '';
+// ---- stepping & continuous spring scrubbing through every benchmark in the grid ----
+let walk = [], walkIdx = new Map();
+const stepAt = () => walkIdx.get(tileKey(S.x, S.y)) ?? walk.findIndex(t => t.y === S.y);
+function drawStepper(at = stepAt()) {
+  const hide = walk.length < 2 ? 'hidden' : '';
   if ($('stepper').style.visibility !== hide) $('stepper').style.visibility = hide;
   setText($('steppos'), `${at < 0 ? '–' : at + 1}/${walk.length}`);
 }
@@ -1424,21 +1523,124 @@ function stepBy(by) {
   return true;
 }
 
-// the wheel over the large chart flips it through the grid, a chart a notch; with Ctrl it zooms the page
-let turned = 0, turnedAt = 0, flippedAt = 0;
-document.querySelector('.featured').addEventListener('wheel', e => {
-  if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.target.closest('#bars')) return;  // over bars the wheel scrolls the list
-  e.preventDefault();
-  const now = performance.now(), by = wheelDistance(e);
-  turned = (now - turnedAt > 250 ? 0 : turned) + by;
-  turnedAt = now;
-  const enough = Math.abs(by) >= NOTCH ? NOTCH : 2 * NOTCH;  // a notch flips at once; small steps add up
-  if (Math.abs(turned) < enough || now - flippedAt < 40 || !stepBy(Math.sign(turned))) return;
-  const first = now - flippedAt > 600;  // one run of the wheel is one change to go Back over
-  turned = 0;
-  flippedAt = now;
-  render(first);
-}, { passive: false });
+// Continuous critically-damped benchmark scrubber for the large chart (.featured) and held Arrow keys:
+// Never drops fast wheel events, glides continuously through EVERY integer benchmark index with smooth
+// acceleration on fast spins, keeps #shelf gliding in lockstep (with linear-light motion blur and zero layout
+// reads), and commits URL/history once when the scrub settles.
+const chartScrub = (() => {
+  let pos = 0, vel = 0, goal = 0, shownRaw = -1, shownIdx = -1, raf = 0, last = 0, rest = 0, runN = 0, runAt = 0, pushBack = true;
+  const wrap = (i, n) => ((i % n) + n) % n;
+  const scrubTo = rawIdx => {
+    const n = walk.length;
+    if (n < 2) return;
+    const idx = wrap(rawIdx, n);
+    shownRaw = rawIdx;
+    if (idx === shownIdx) return;
+    shownIdx = idx;
+    const next = walk[idx];
+    Object.assign(S, { x: wanted(next.x, next.y), y: next.y, zoom: null });
+    onStage = waiting = `${S.x} ${S.y}`;
+    clearTimeout(peekTimer);
+    stopShelfChase();
+    markPeek(null);
+    UX.forget();
+    setHidden($('tip'), true);
+    drawLarge(S.x, S.y);
+    markOn();
+    drawStepper(idx);
+    const cx = tileCenterX(idx);
+    if (cx !== null) { shelfSynced = true; shelfScroll.go(cx); }
+  };
+  const commit = () => {
+    scrubbing = false;
+    shownIdx = shownRaw = -1;
+    save(pushBack);
+    if (sheetMode() !== 'table') { sectionInView(); drawArrows(); }
+    warm();
+  };
+  const stop = () => {
+    if (!raf && !scrubbing) return;
+    cancelAnimationFrame(raf);
+    clearTimeout(rest);
+    raf = 0; vel = 0; shownIdx = shownRaw = -1; scrubbing = false;
+  };
+  const tick = now => {
+    const dt = Math.min(0.05, Math.max(0.0005, (now - last) / 1000));
+    const d = pos - goal, W = 28 * Paint.timing.speed, e = Math.exp(-W * dt), k = vel + W * d;
+    pos = goal + (d + k * dt) * e;
+    vel = (vel - W * k * dt) * e;
+    last = now;
+    const want = Math.round(pos);
+    if (want !== shownRaw) {
+      // Step strictly 1 benchmark per rendered frame -> NEVER skips a single benchmark at any fling speed!
+      scrubTo(shownRaw + Math.sign(want - shownRaw));
+    }
+    const target = Math.round(goal);
+    if (Math.abs(pos - goal) < 0.02 && Math.abs(vel) < 0.35 && shownRaw === target) {
+      pos = target;
+      raf = 0; vel = 0;
+      commit();
+      return;
+    }
+    raf = requestAnimationFrame(tick);
+  };
+  const startIfNeeded = () => {
+    const n = walk.length;
+    if (n < 2) return false;
+    if (!raf && !scrubbing) {
+      const at = stepAt();
+      pos = goal = shownRaw = shownIdx = at < 0 ? 0 : at;
+      vel = 0;
+      pushBack = true;
+      scrubbing = true;
+      resting = null;
+      stopShelfChase();
+      ensureTileBoxes();
+    }
+    return true;
+  };
+  const wheel = e => {
+    if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.target.closest('#bars')) return;
+    const by = wheelDistance(e);
+    if (!by || !startIfNeeded()) return;
+    e.preventDefault();
+    clearTimeout(rest);
+    const now = performance.now(), dir = Math.sign(by);
+    if (now - runAt > FAST.gap) runN = 0;
+    runAt = now;
+    runN += Math.min(1, Math.abs(by) / NOTCH);
+    if (Math.abs(by) >= NOTCH) {
+      // Single deliberate notch = exact +/-1 immediately; rapid spin accelerates smoothly up to 6 charts/notch
+      const more = runN > 1 ? 1 + 5 * (1 - Math.exp(-(runN - 1) / FAST.ease)) : 1;
+      goal += dir * more;
+      if (runN <= 1.05 && Math.abs(goal - pos) <= 1.2) {
+        // Zero-latency first step on a single notch!
+        pos = goal = Math.round(goal);
+        scrubTo(pos);
+        rest = setTimeout(() => { if (!raf && scrubbing) commit(); }, 180);
+        return;
+      }
+      rest = setTimeout(() => { goal = Math.round(goal); if (!raf && scrubbing) commit(); }, FAST.gap);
+    } else {
+      // Continuous touchpad / free-spin wheel delta
+      goal += (by / 48) * TRACK;
+      rest = setTimeout(() => { goal = Math.round(goal); if (!raf && scrubbing) commit(); }, 140);
+    }
+    if (!raf) { last = performance.now(); raf = requestAnimationFrame(tick); }
+  };
+  const nudge = dir => {
+    if (!startIfNeeded()) return;
+    clearTimeout(rest);
+    goal = Math.round(goal) + dir;
+    if (!raf) {
+      pos = goal;
+      scrubTo(pos);
+      rest = setTimeout(() => { if (!raf && scrubbing) commit(); }, 180);
+    }
+  };
+  return { wheel, nudge, stop };
+})();
+document.querySelector('.featured').addEventListener('wheel', chartScrub.wheel, { passive: false });
 
 // ---- the grid: the chosen X × Y pairs, or every benchmark of a category or a search ----
 const benchmarked = new Map();
@@ -1586,7 +1788,7 @@ const GRID = Object.keys(DEFAULT).filter(k => !NOT_IN_GRID.has(k));
 const TAB_AT = GRID.indexOf('tab');
 let tilesKey = '';  // what the tiles were made from; a tab that only moves the row leaves them alone
 let headings = null;  // tab -> where its heading starts along the row, measured when the row last changed
-const forgetGrid = () => { gridKey = tilesKey = ''; headings = null; };
+const forgetGrid = () => { gridKey = tilesKey = ''; headings = null; forgetTiles(); };
 function headingAt(tab) {
   if (!headings) {
     const shelf = $('shelf'), base = shelf.getBoundingClientRect().left - shelf.scrollLeft;
@@ -1695,6 +1897,8 @@ function buildTiles(mode, searching, pairing) {
     }
   }
   walk = tiles.filter(t => t?.x);  // the charts, in the order the wheel steps through them
+  walkIdx = new Map();
+  walk.forEach((t, i) => { const k = tileKey(t.x, t.y); if (!walkIdx.has(k)) walkIdx.set(k, i); });
   // Raised, the grid has as many rows as fit its height and runs on sideways: it never scrolls up or down.
   // Columns fill from the top; pairs with several Y metrics keep one Y to a row instead.
   const byY = !strip && pairing && S.ty.length > 1;
@@ -1725,6 +1929,7 @@ function buildTiles(mode, searching, pairing) {
   if (list.length !== shownTiles.length || list.some((h, i) => h !== shownTiles[i])) {  // the same tiles, in the same order, are left as they are
     shownTiles = list;
     setTiles($('tiles'), list);
+    forgetTiles();
     tileAt = new Map();
     for (const el of $('tiles').children) if (el.dataset.x !== undefined) {
       const at = tileKey(el.dataset.x, el.dataset.y);
@@ -2640,7 +2845,11 @@ document.addEventListener('keydown', e => {
   else if (!popovers.some(el => el.matches(':popover-open'))) {
     if (e.key === 'Escape' && sheetMode() !== 'strip') { Object.assign(S, { view: 'graphs', expanded: false }); render(true); }
     else if (e.key === 'Escape' && S.zoom) { S.zoom = null; render(true); }
-    else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && stepBy(e.key === 'ArrowLeft' ? -1 : 1)) { e.preventDefault(); render(true); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const dir = e.key === 'ArrowLeft' ? -1 : 1;
+      if (e.repeat) { e.preventDefault(); chartScrub.nudge(dir); }
+      else if (stepBy(dir)) { e.preventDefault(); render(true); }
+    }
   }
 });
 
@@ -2745,7 +2954,10 @@ function render(step = false) {
   setHidden($('tip'), true);
   closeMenu();
   setHidden($('nothing'), list.length > 0);
+  chartScrub.stop();
+  stopShelfChase();
   clearTimeout(peekTimer);
+  markPeek(null);
   onStage = waiting = `${S.x} ${S.y}`;
   const touched = renderGraphs();  // the large chart is always on screen, whatever the dock holds
   if (graphs) { if ($('body').firstChild) $('body').replaceChildren(); } else renderTable([...list]);
