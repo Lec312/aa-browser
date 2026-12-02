@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Build data.js (Artificial Analysis), priors.js (mypriors.com), epoch.js (Epoch AI) and boards.js
-(ARC Prize's and OSWorld's own leaderboards). Standard library only.
+"""Build data.js (Artificial Analysis), priors.js (mypriors.com), epoch.js (Epoch AI), boards.js
+(ARC Prize's and OSWorld's own leaderboards), speeds.js (OpenRouter 24h avg + AA Providers + tiers)
+and manifest.json (upstream ETags for the 5-minute release watcher). Standard library only.
 
 python build.py          re-crawl AA only if its models page, custom-models.json or this file
-                         changed; always refresh everything else
-python build.py --force  always re-crawl AA
+                         changed; refresh other sources (speeds every ~6h or for new models)
+python build.py --force  always re-crawl AA and every speed endpoint
 """
-import csv, gzip, hashlib, html, io, json, math, re, sys, time, urllib.request
+import csv, gzip, hashlib, html, io, json, math, re, statistics, sys, time, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,10 +22,22 @@ LAB_NAMES = {"Google DeepMind": "Google", "Meta AI": "Meta", "xAI": "SpaceXAI", 
              "Z.ai (Zhipu AI)": "Z AI", "Mistral AI": "Mistral", "Nvidia": "NVIDIA"}
 EPOCH_ALIASES = {"GSO-Bench": "gso"}  # an ECI input that Epoch's benchmark list files under another name
 BOARDS_OUT = ROOT / "boards.js"
+SPEEDS_OUT = ROOT / "speeds.js"
+MANIFEST_OUT = ROOT / "manifest.json"
 ARC_URL = "https://arcprize.org/leaderboard"
 OSWORLD_URL = "https://snorkel.ai/leaderboard/os-world-2-0/"  # the board OSWorld's 2.1 announcement points to
 PLANS_URL = "https://mypriors.com/api/plan-prices"
 SNAPSHOT_URL = "https://raw.githubusercontent.com/adamholter/priors/data-live/data/snapshots/latest.json.gz"
+OR_MODELS_URL = "https://openrouter.ai/api/v1/models"
+OR_STATS_URL = "https://openrouter.ai/api/frontend/v1/stats"
+AA_PROVIDERS_URL = "https://artificialanalysis.ai/leaderboards/providers"
+WATCH_URLS = {
+    "aa": "https://artificialanalysis.ai/models",
+    "aa_providers": AA_PROVIDERS_URL,
+    "epoch": EPOCH_URL + "eci_scores.csv",
+    "epoch_cyber": EPOCH_URL + "cyber/eci_scores.csv",
+    "arc": ARC_URL,
+}
 # Dashboards that re-publish other people's results: their copies give way to the original.
 AGGREGATORS = {"boggs": "Boggs", "benchmarkheaven": "BenchmarkHeaven"}
 # mypriors categories that measure serving rather than ability share one group.
@@ -781,11 +794,244 @@ def update_aa():
     print(f"wrote {len(rows)} rows, {len(cols)} columns")
 
 
+OR_AUTHORS = {
+    "openai": "OpenAI", "anthropic": "Anthropic", "google": "Google", "x-ai": "SpaceXAI",
+    "meta-llama": "Meta", "meta": "Meta", "deepseek": "DeepSeek", "mistralai": "Mistral",
+    "moonshotai": "Kimi", "qwen": "Alibaba", "z-ai": "Z AI", "minimax": "MiniMax",
+    "nvidia": "NVIDIA", "amazon": "Amazon", "cohere": "Cohere", "microsoft": "Microsoft",
+    "upstage": "Upstage", "inclusionai": "InclusionAI", "tencent": "Tencent", "xiaomi": "Xiaomi",
+    "baidu": "Baidu", "bytedance-seed": "ByteDance Seed", "perplexity": "Perplexity",
+    "ai21": "AI21 Labs", "allenai": "Allen Institute for AI", "ibm-granite": "IBM",
+    "nousresearch": "Nous Research", "stepfun": "StepFun", "stepfun-ai": "StepFun",
+    "lgai-exaone": "LG AI Research", "sarvamai": "Sarvam", "kt": "Korea Telecom",
+}
+OR_DROP = frozenset({
+    "instruct", "reasoning", "non", "preview", "experimental", "chat", "it", "base",
+    "low", "medium", "high", "xhigh", "max", "minimal", "none", "effort", "thinking",
+    "adaptive", "free", "beta", "exacto", "nitro", "batch", "latest", "online",
+})
+
+
+def speed_tokens(text):
+    """Normalized model-identity multiset for matching AA slugs to OpenRouter slugs."""
+    s = re.sub(r"\(.*?\)", " ", (text or "").lower())
+    s = re.sub(r"(\d)\.(\d)", r"\1 \2", s)
+    s = re.sub(r"(claude|gpt)[\s-]*35\b", r"\1 3 5", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return tuple(sorted(t for t in s.split() if t not in OR_DROP and not re.fullmatch(r"20\d{6}|\d{4}", t)))
+
+
+def match_openrouter(rows, or_models):
+    """Map AA row slugs to OpenRouter canonical permaslugs via creator + normalized token set."""
+    by_key = {}
+    for m in or_models:
+        mid = m.get("id") or ""
+        if not mid or mid.startswith("~") or ":batch" in mid:
+            continue
+        if "text" not in ((m.get("architecture") or {}).get("output_modalities") or ("text",)):
+            continue
+        creator = OR_AUTHORS.get(mid.split("/", 1)[0])
+        permaslug = m.get("canonical_slug") or mid
+        slug_part = mid.split("/", 1)[-1].split(":")[0]
+        name_part = (m.get("name") or "").split(":", 1)[-1]
+        for cand in (slug_part, name_part):
+            ts = speed_tokens(cand)
+            if not ts:
+                continue
+            for key in ((creator, ts), (None, ts)):
+                prev = by_key.get(key)
+                if not prev or (":free" in prev[0] and ":free" not in mid) or len(mid) < len(prev[0]):
+                    by_key[key] = (mid, permaslug)
+    matched = {}
+    for r in rows:
+        found = None
+        for scope in (r["creator"], None):
+            for cand in (r["slug"], r["model"], r["family"]):
+                if hit := by_key.get((scope, speed_tokens(cand))):
+                    found = hit[1]
+                    break
+            if found:
+                break
+        if found:
+            matched[r["slug"]] = found
+    return matched
+
+
+def or_window_stats(permaslug):
+    """Trailing 24h rolling OpenRouter throughput (tok/s) and latency (s) across active endpoints."""
+    q = urllib.parse.urlencode({"perfWorkload": "text_generation", "permaslug": permaslug,
+                                "timeRange": "3d", "variant": "standard"})
+
+    def series(metric):
+        try:
+            pts = json.loads(download(f"{OR_STATS_URL}/{metric}?{q}")).get("data") or []
+        except (OSError, ValueError):
+            return []
+        recent = pts[-24:]  # trailing 24 hourly buckets = 24h rolling average
+        by_ep = {}
+        for pt in recent:
+            for ep, val in (pt.get("y") or {}).items():
+                if isinstance(val, (int, float)) and val > 0:
+                    by_ep.setdefault(ep, []).append(val)
+        if not by_ep:  # low-traffic model: widen to the full 3d window
+            for pt in pts:
+                for ep, val in (pt.get("y") or {}).items():
+                    if isinstance(val, (int, float)) and val > 0:
+                        by_ep.setdefault(ep, []).append(val)
+        return [statistics.median(vs) for vs in by_ep.values() if vs]
+
+    tps, lat = series("throughput-comparison"), series("latency-comparison")
+    out = {}
+    if tps:
+        out["or"] = round(statistics.median(tps), 1)
+        out["orMax"] = round(max(tps), 1)
+        out["orN"] = len(tps)
+    if lat:
+        out["orLat"] = round(statistics.median(lat) / 1000, 2)
+    return out
+
+
+def aa_providers_speeds():
+    """Fastest hosted API endpoint and official speed tiers (Fast/Ultrafast/Flex) per AA release."""
+    page = download(AA_PROVIDERS_URL).decode("utf-8")
+    prows = array(page_data(page), "initialRows")
+    by_rel = {}
+    for r in prows:
+        rel = ((r.get("model") or {}).get("release") or {}).get("slug")
+        sp = (r.get("performance") or {}).get("outputSpeed")
+        if not rel or not isinstance(sp, (int, float)) or sp <= 0:
+            continue
+        host = (r.get("host") or {}).get("name") or ""
+        label = r.get("label") or ""
+        info = by_rel.setdefault(rel, {"fast": 0.0, "host": "", "tiers": {}})
+        if sp > info["fast"]:
+            info["fast"], info["host"] = round(sp, 1), host
+        if m := re.search(r"\((fast|ultrafast|flex)\)\s*$", label, re.I):
+            tier = m[1].lower()
+            info["tiers"][tier] = max(round(sp, 1), info["tiers"].get(tier, 0.0))
+    return by_rel
+
+
+def speeds_age_hours(old):
+    stamp = old.get("updated") or ""
+    try:
+        dt = datetime.strptime(stamp, "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - dt).total_seconds() / 3600
+    except ValueError:
+        return 999.0
+
+
+def update_speeds():
+    """Build speeds.js: 24h rolling OpenRouter speeds + AA Providers fastest host & tiers + fallbacks."""
+    rows = load_js(OUT)["rows"]
+    old = load_js(SPEEDS_OUT)
+    old_rows = old.get("rows") or {}
+    full = "--force" in sys.argv or "--speeds" in sys.argv or speeds_age_hours(old) >= 5.5
+
+    or_models = json.loads(download(OR_MODELS_URL)).get("data") or []
+    matched = match_openrouter(rows, or_models)
+    unique_or = sorted(set(matched.values()))
+    if not full:  # fast path on 5-minute AA/Epoch release triggers: only fetch brand-new models
+        known = {v.get("orId") for v in old_rows.values() if v.get("or") is not None}
+        unique_or = [ps for ps in unique_or if ps not in known]
+
+    or_stats = {}
+    if unique_or:
+        with ThreadPoolExecutor(12) as pool:
+            for ps, st in zip(unique_or, pool.map(or_window_stats, unique_or)):
+                if st:
+                    or_stats[ps] = st
+
+    aa_prov = aa_providers_speeds()
+    fam_sp = {}
+    for r in rows:
+        if isinstance(r.get("speed"), (int, float)):
+            fam_sp.setdefault(r["model"], []).append(r["speed"])
+
+    fresh_rows = {}
+    for r in rows:
+        slug = r["slug"]
+        prev = old_rows.get(slug) or {}
+        entry = {}
+        ps = matched.get(slug)
+        if ps:
+            entry["orId"] = ps
+            st = or_stats.get(ps)
+            if st:
+                entry.update(st)
+            elif prev.get("orId") == ps:
+                for k in ("or", "orMax", "orLat", "orN"):
+                    if k in prev:
+                        entry[k] = prev[k]
+        elif prev.get("or") is not None:  # preserve historical speed if model retired from OpenRouter
+            for k in ("or", "orMax", "orLat", "orId"):
+                if k in prev:
+                    entry[k] = prev[k]
+        if prov := aa_prov.get(r["model"]):
+            if prov["fast"] > 0:
+                entry["fast"] = prov["fast"]
+                entry["host"] = prov["host"]
+            if prov["tiers"]:
+                entry["tiers"] = prov["tiers"]
+        if r.get("speed") is None and "or" not in entry and (sibs := fam_sp.get(r["model"])):
+            entry["sib"] = round(statistics.median(sibs), 1)
+        if entry:
+            fresh_rows[slug] = entry
+
+    if len(fresh_rows) < max(80, len(old_rows) * 0.7):
+        raise ValueError(f"only {len(fresh_rows)} speed rows (previously {len(old_rows)})")
+    if old_rows == fresh_rows and not full:
+        print("speeds unchanged")
+        return
+    updated = f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC"
+    body = json.dumps({"updated": updated, "rows": dict(sorted(fresh_rows.items()))},
+                      ensure_ascii=False, separators=(",", ":"))
+    SPEEDS_OUT.write_text(f"const SPEEDS = {body};\n", encoding="utf-8", newline="\n")
+    with_or = sum("or" in v for v in fresh_rows.values())
+    with_fast = sum("fast" in v for v in fresh_rows.values())
+    print(f"wrote speeds for {len(fresh_rows)} rows ({with_or} OpenRouter 24h, {with_fast} AA providers, fetched {len(unique_or)} OR models)")
+
+
+def head_etag(url):
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Mozilla/5.0 (compatible; aa-viewer)"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.headers.get("ETag") or r.headers.get("Last-Modified") or ""
+    except OSError:
+        return ""
+
+
+def write_manifest():
+    """Write manifest.json with upstream ETags so the 5-minute watcher detects AA/Epoch releases in <1ms."""
+    with ThreadPoolExecutor(len(WATCH_URLS)) as pool:
+        etags = dict(zip(WATCH_URLS, pool.map(head_etag, WATCH_URLS.values())))
+    data, priors, epoch, boards, speeds = (load_js(p) for p in (OUT, PRIORS_OUT, EPOCH_OUT, BOARDS_OUT, SPEEDS_OUT))
+    manifest = {
+        "updated": f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}",
+        "data": data.get("updated") or "",
+        "priors": priors.get("date") or "",
+        "epoch": epoch.get("date") or "",
+        "boards": boards.get("date") or "",
+        "speeds": speeds.get("updated") or "",
+        "etags": {k: v for k, v in etags.items() if v},
+    }
+    MANIFEST_OUT.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    print(f"wrote manifest ({len(manifest['etags'])} ETags)")
+
+
 def main():
+    if "--speeds" in sys.argv:
+        update_speeds()
+        write_manifest()
+        return
+    if "--manifest" in sys.argv:
+        write_manifest()
+        return
     update_aa()
     # the other sources must never block an AA update; the last good file of each stays
     for name, update in (("mypriors", update_priors), ("Epoch AI", update_epoch),
-                         ("ARC and OSWorld", update_boards)):
+                         ("ARC and OSWorld", update_boards), ("speeds", update_speeds),
+                         ("manifest", write_manifest)):
         try:
             update()
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ZeroDivisionError) as error:

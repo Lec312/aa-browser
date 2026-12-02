@@ -543,6 +543,10 @@ section.scroll { padding: 2px 10px 8px }
     <span>Small charts vs</span>
     <span class="seg"><button class="b" data-act="cost" data-id="sub_cost">Sub $</button><button class="b" data-act="cost" data-id="cost">API $</button></span>
   </div>
+  <div id="livespeedrow" class="row" title="Daily: 24h rolling OpenRouter + AA API speeds baked in. Live: fetches the latest hourly OpenRouter throughput directly from your browser for visible models">
+    <span>API speeds <small id="livespeedstat" style="color:var(--dim)"></small></span>
+    <span class="seg"><button class="b" data-act="livespeed" data-id="daily">Daily</button><button class="b" data-act="livespeed" data-id="live">Live</button></span>
+  </div>
   <div id="stepper" class="row" title="Flip the large chart through the grid below (mouse wheel, or ← →)">
     <span>Flip chart</span>
     <span class="seg"><button class="b" data-act="step" data-id="-1" aria-label="Previous chart in the grid">‹</button><small id="steppos"></small><button class="b" data-act="step" data-id="1" aria-label="Next chart in the grid">›</button></span>
@@ -668,6 +672,7 @@ section.scroll { padding: 2px 10px 8px }
       ECI: <a href="https://epoch.ai/eci" target="_blank" rel="noreferrer"><u>Epoch AI</u></a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer"><u>CC BY 4.0</u></a>, snapshot <span id="esnapshot"></span>.
       ARC-AGI-3: <a href="https://arcprize.org/leaderboard" target="_blank" rel="noreferrer"><u>ARC Prize</u></a>;
       OSWorld 2: its <a href="https://snorkel.ai/leaderboard/os-world-2-0/" target="_blank" rel="noreferrer"><u>official board</u></a>; snapshot <span id="bsnapshot"></span>.
+      API speeds: <a href="https://openrouter.ai" target="_blank" rel="noreferrer"><u>OpenRouter</u></a> 24h avg &amp; <a href="https://artificialanalysis.ai/leaderboards/providers" target="_blank" rel="noreferrer"><u>AA Providers</u></a>, updated <span id="ssnapshot"></span>.
       Each score belongs to its benchmark's publisher.</small>
   </footer>
 </div>
@@ -711,6 +716,7 @@ addEventListener('load', async () => {
 <script src="priors.js"></script>
 <script src="epoch.js"></script>
 <script src="boards.js"></script>
+<script src="speeds.js"></script>
 <script src="chart.js"></script>
 <script src="paint.js"></script>
 <script src="ux.js"></script>

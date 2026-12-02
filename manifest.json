@@ -1,0 +1,15 @@
+{
+  "updated": "2026-12-02T17:58:20Z",
+  "data": "2026-12-02 16:19 UTC",
+  "priors": "2026-12-02",
+  "epoch": "2026-12-02",
+  "boards": "2026-12-02",
+  "speeds": "2026-12-02 17:58 UTC",
+  "etags": {
+    "aa": "\"d4xxvt2vqckrnl\"",
+    "aa_providers": "\"ncpx27jdx0238ax\"",
+    "epoch": "\"16163f0e39dfc0aae0fdc597eb387052\"",
+    "epoch_cyber": "\"39bafe3fc20a7653d47ec75bda217f21\"",
+    "arc": "\"102nijj2vdu179ew\""
+  }
+}

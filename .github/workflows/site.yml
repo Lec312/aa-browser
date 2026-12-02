@@ -2,12 +2,20 @@ name: Update data and deploy
 on:
   push:
     branches: [main]
+  repository_dispatch:
+    types: [upstream-changed] # fired within <=5 min by watcher/worker.js when AA or Epoch changes
   schedule:
-    - cron: "17 * * * *" # hourly: re-crawls AA only if its models page changed; refreshes the other sources
-    - cron: "41 6 * * *" # daily: full re-crawl
-  workflow_dispatch: # manual: full re-crawl
+    - cron: "17 * * * *" # hourly safety net: re-crawls AA only if changed; speeds every ~6h
+    - cron: "41 6 * * *" # daily: full re-crawl of every source
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Force full re-crawl of AA and all speeds"
+        type: boolean
+        default: false
 concurrency:
   group: site
+  cancel-in-progress: false
 
 jobs:
   data:
@@ -15,19 +23,44 @@ jobs:
     permissions:
       contents: write
     outputs:
-      deploy: ${{ steps.data.outputs.changed == 'true' || github.event_name != 'schedule' }}
+      deploy: ${{ steps.data.outputs.changed == 'true' || github.event_name == 'push' || inputs.full == true }}
     steps:
       - uses: actions/checkout@v7
-      - run: python3 build.py ${{ (github.event.schedule == '41 6 * * *' || github.event_name == 'workflow_dispatch') && '--force' || '' }}
+      - name: Restore latest data-live snapshot
+        run: |
+          if git fetch --depth=1 origin data-live 2>/dev/null; then
+            git checkout FETCH_HEAD -- data.js priors.js epoch.js boards.js speeds.js manifest.json 2>/dev/null || true
+          fi
       - id: data
         run: |
-          if [ -z "$(git status --porcelain -- data.js priors.js epoch.js boards.js)" ]; then exit 0; fi
-          git add data.js priors.js epoch.js boards.js
-          git -c user.name=aa-bot -c user.email=aa-bot@users.noreply.github.com commit -m "Update data"
-          git push
+          DATA_FILES="data.js priors.js epoch.js boards.js speeds.js manifest.json"
+          BEFORE=$(sha256sum $DATA_FILES 2>/dev/null | sha256sum | cut -d' ' -f1)
+          python3 build.py ${{ (github.event.schedule == '41 6 * * *' || inputs.full == true) && '--force' || '' }}
+          AFTER=$(sha256sum $DATA_FILES 2>/dev/null | sha256sum | cut -d' ' -f1)
+          HAVE_LIVE=0
+          git ls-remote --exit-code --heads origin data-live >/dev/null 2>&1 && HAVE_LIVE=1 || true
+          if [ "$BEFORE" = "$AFTER" ] && [ "$HAVE_LIVE" = "1" ]; then
+            echo "No data changes"
+            exit 0
+          fi
+          # Force-push a single-commit orphan data-live branch: keeps main spotless, .git tiny forever,
+          # prevents GitHub's 60-day cron pause, and publishes CORS:* manifest.json + speeds.js via raw.githubusercontent.com.
+          TMP=$(mktemp -d)
+          cp $DATA_FILES "$TMP/"
+          git -C "$TMP" init -b data-live
+          git -C "$TMP" config user.name aa-bot
+          git -C "$TMP" config user.email aa-bot@users.noreply.github.com
+          git -C "$TMP" add $DATA_FILES
+          git -C "$TMP" commit -m "Update data $(date -u +'%Y-%m-%d %H:%M UTC')"
+          git -C "$TMP" remote add origin "$(git remote get-url origin)"
+          git -C "$TMP" -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" push --force origin data-live
           echo "changed=true" >> "$GITHUB_OUTPUT"
-      - run: python3 pack.py _site --minify  # hashed, minified files and a service worker; see pack.py
-      - uses: actions/upload-pages-artifact@v5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - if: steps.data.outputs.changed == 'true' || github.event_name == 'push' || inputs.full == true
+        run: python3 pack.py _site --minify  # hashed, minified files and a service worker; see pack.py
+      - if: steps.data.outputs.changed == 'true' || github.event_name == 'push' || inputs.full == true
+        uses: actions/upload-pages-artifact@v5
 
   deploy:
     needs: data

@@ -17,7 +17,7 @@ import hashlib, pathlib, re, shutil, subprocess, sys
 
 ROOT = pathlib.Path(__file__).parent
 ESBUILD = 'esbuild@0.28.2'
-DATA = {'data.js', 'priors.js', 'epoch.js', 'boards.js'}  # written by build.py; every other script is code
+DATA = {'data.js', 'priors.js', 'epoch.js', 'boards.js', 'speeds.js'}  # written by build.py; every other script is code
 
 
 def minify(text, loader):
