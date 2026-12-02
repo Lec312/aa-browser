@@ -55,10 +55,12 @@ const Paint = (() => {
   // Optional Studio curve override (null during normal interactive browsing = zero overhead).
   let activeCurve = null;
 
-  function evalSpringNorm(u, dur, omega, zeta) {
-    const t = Math.max(0, u * dur);
+  function evalSpringNorm(u, omega, zeta) {
+    // Time-normalize to BenchHub's 0.28s reference settle window so a spring ALWAYS spans the full
+    // chosen transition duration `dur` cleanly (never finishes at 25% and sits idle for 75%).
+    const t = Math.max(0, u * 0.28);
     if (t <= 0) return 0;
-    const w = Math.max(1, omega || 32), z = Math.max(0.15, zeta ?? 1);
+    const w = Math.max(4, omega || W_POS), z = Math.max(0.15, zeta ?? 1);
     if (z >= 0.999) {
       const e = Math.exp(-w * t);
       return 1 - (1 + w * t) * e;
@@ -67,7 +69,7 @@ const Paint = (() => {
     return 1 - e * (Math.cos(wd * t) + (zw / wd) * Math.sin(wd * t));
   }
 
-  function compileSingleCurve(spec, fallbackDur = 0.6) {
+  function compileSingleCurve(spec, fallbackDur = 0.5) {
     if (!spec) return null;
     const dur = Math.max(0.05, Number(spec.dur) || fallbackDur);
     const delay = Math.max(0, Number(spec.delay) || 0);
@@ -80,15 +82,15 @@ const Paint = (() => {
       };
     }
     if (type === 'spring') {
-      const omega = Math.max(2, Number(spec.omega) || W_POS);
+      const omega = Math.max(4, Number(spec.omega) || W_POS);
       const zeta = Math.max(0.15, Math.min(2.0, Number(spec.zeta) || 1.0));
-      const endVal = evalSpringNorm(1, dur, omega, zeta);
+      const endVal = evalSpringNorm(1, omega, zeta);
       const scale = Math.abs(endVal) > 1e-4 ? 1 / endVal : 1;
       const evalAt = t => {
         const lt = t - delay;
         if (lt <= 0) return 0;
         if (lt >= dur) return 1;
-        return evalSpringNorm(lt / dur, dur, omega, zeta) * scale;
+        return evalSpringNorm(lt / dur, omega, zeta) * scale;
       };
       return {
         type, dur, delay, omega, zeta,

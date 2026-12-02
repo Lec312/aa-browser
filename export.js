@@ -18,8 +18,8 @@
 
   // ---- Curve Presets ----
   const CURVE_PRESETS = {
-    spring: { label: 'BenchHub Spring', type: 'spring', omega: 24, zeta: 0.92 },
-    bouncy: { label: 'Spring Bounce', type: 'spring', omega: 22, zeta: 0.62 },
+    spring: { label: 'BenchHub Spring', type: 'spring', omega: 32, zeta: 1.0 },
+    bouncy: { label: 'Spring Bounce', type: 'spring', omega: 28, zeta: 0.68 },
     snappy: { label: 'Snappy Ease', type: 'bezier', p: [0.16, 0.84, 0.24, 1] },
     smooth: { label: 'Smooth S-Curve', type: 'bezier', p: [0.42, 0, 0.2, 1] },
     overshoot: { label: 'Overshoot', type: 'bezier', p: [0.22, 1.24, 0.36, 1] },
@@ -40,8 +40,8 @@
     const p = CURVE_PRESETS[preset] || CURVE_PRESETS.spring;
     return {
       type: p.type,
-      omega: p.omega ?? 24,
-      zeta: p.zeta ?? 0.92,
+      omega: p.omega ?? 32,
+      zeta: p.zeta ?? 1.0,
       p: p.p ? [...p.p] : [0.16, 0.84, 0.24, 1],
       knots: p.knots ? p.knots.map(k => ({ ...k })) : [
         { t: 0, v: 0, m: null },
@@ -52,19 +52,21 @@
       splitChannels: false,
       channels: {
         marks: null,
-        axes: { type: 'bezier', p: [0.25, 0.9, 0.3, 1], delay: 0 },
+        axes: { type: 'spring', omega: 32, zeta: 1.0, delay: 0 },
         fades: { type: 'bezier', p: [0.2, 0.8, 0.3, 1], delay: 0 },
-        hud: { type: 'spring', omega: 34, zeta: 0.88, delay: 0 },
+        hud: { type: 'spring', omega: 34, zeta: 0.92, delay: 0 },
       },
     };
   }
 
   function curveForCompile(curve, dur) {
-    const base = { ...curve, dur };
-    if (!curve.splitChannels) return base;
+    // Strip `channels` completely when splitChannels is off so marks, axes/grid, ticks, and HUD stay 100% lock-stepped!
+    const { channels, splitChannels, ...rest } = curve;
+    const base = { ...rest, dur };
+    if (!splitChannels) return base;
     const ch = {};
     for (const k of ['marks', 'axes', 'fades', 'hud']) {
-      if (curve.channels?.[k]) ch[k] = { ...curve.channels[k], dur: k === 'hud' ? Math.min(0.4, dur) : dur };
+      if (channels?.[k]) ch[k] = { ...channels[k], dur: k === 'hud' ? Math.min(0.4, dur) : dur };
     }
     return { ...base, channels: ch };
   }
@@ -114,9 +116,10 @@
       legend: true,
       badge: true,
       cursor: true,
-      labelBoost: true,
+      labelBoost: false,
       splineTracer: true,
     },
+    customStoryboard: false,
     playing: false,
     playTime: 0,
     exporting: false,
@@ -125,12 +128,33 @@
     lastExportInfo: null,
   };
 
+  // Build a starter storyboard anchored 100% faithfully to the user's exact live screen!
+  function buildFromCurrentScreen() {
+    const base = B.captureState();
+    base.S.view = 'graphs';
+    base.S.expanded = false;
+    const next = structuredClone(base);
+    let nextCap = '';
+    if (base.S.bars) {
+      if (base.S.priceBars) { next.S.priceBars = ''; nextCap = 'Scores Only'; }
+      else { next.S.priceBars = 'sub_cost'; nextCap = '+ Price Bars'; }
+    } else {
+      const toScale = base.S.xscale === 'toe' ? 'lin' : 'toe';
+      next.S.xscale = toScale;
+      nextCap = toScale === 'toe' ? 'Adaptive Toe Scale (TOE)' : 'Linear Scale (LIN)';
+    }
+    return [
+      makeStep(base, { holdSec: 1.0, transSec: 0.5, caption: 'Current View' }),
+      makeStep(next, { holdSec: 1.1, transSec: 0.5, caption: nextCap }),
+    ];
+  }
+
   function makeStep(snap, opts = {}) {
     return {
       id: uid(),
       snap: structuredClone(snap),
       holdSec: opts.holdSec ?? 1.0,
-      transSec: opts.transSec ?? 0.65,
+      transSec: opts.transSec ?? 0.5,
       curve: opts.curve ? structuredClone(opts.curve) : defaultCurve('spring'),
       caption: opts.caption ?? '',
     };
@@ -1752,7 +1776,7 @@
                 <label><input type="checkbox" data-ov="ramps" checked> Scale strips</label>
                 <label><input type="checkbox" data-ov="legend" checked> Lab legend</label>
                 <label><input type="checkbox" data-ov="cursor" checked> Tap pulse</label>
-                <label><input type="checkbox" data-ov="labelBoost" checked> Label boost +14%</label>
+                <label><input type="checkbox" data-ov="labelBoost"> Label boost +14%</label>
               </div>
             </div>
 
@@ -1855,11 +1879,9 @@
   function rebuildPreviewSession() {
     if (previewSession) { previewSession.dispose(); previewSession = null; }
     if (!st.open || !st.steps.length) return;
-    const [rw, rh] = st.res.split('x').map(Number);
-    // Render preview at crisp ~640px scale (exact same aspect ratio as export!)
-    const maxW = 720, scale = Math.min(1, maxW / rw);
-    const pw = Math.max(320, Math.round(rw * scale) & ~1);
-    const ph = Math.max(200, Math.round(rh * scale) & ~1);
+    const [rawW, rawH] = st.res.split('x').map(Number);
+    // Render preview at the EXACT export resolution so dot density, ticks, and label layout match 1:1!
+    const pw = rawW & ~1, ph = rawH & ~1;
     previewSession = createRenderSession(pw, ph);
     const pv = $s('st-preview');
     pv.width = pw; pv.height = ph;
@@ -2181,12 +2203,14 @@
     $s('st-loop').onchange = e => { st.loop = e.target.value; rebuildPreviewSession(); };
 
     $s('st-add-step').onclick = () => {
+      st.customStoryboard = true;
       st.steps.push(makeStep(B.captureState()));
       st.selectedStep = st.steps.length - 1;
       syncAll();
     };
     $s('st-preset-pick').onchange = e => {
       if (!e.target.value) return;
+      st.customStoryboard = true;
       st.steps = buildPreset(e.target.value);
       st.selectedStep = 0;
       st.playTime = 0;
@@ -2412,6 +2436,7 @@
 
   function stopRecording() {
     st.recording = false;
+    st.customStoryboard = true;
     B.setRecorder(null);
     recPillEl.hidden = true;
     st.selectedStep = 0;
@@ -2422,7 +2447,11 @@
 
   function open() {
     ensureDOM();
-    if (!st.steps.length) st.steps = buildPreset('scales');
+    if (!st.steps.length || !st.customStoryboard) {
+      st.steps = buildFromCurrentScreen();
+      st.selectedStep = 0;
+      st.playTime = 0;
+    }
     st.open = true;
     modalEl.hidden = false;
     syncAll();
