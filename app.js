@@ -3139,6 +3139,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   swap: () => { [S.x, S.y, S.zoom] = [S.y, S.x, null]; },
   kind: el => setKind(el.dataset.id),  // dots, bars lying in a list, bars standing up, or standing up over the raised grid
   open: el => { closeView(); $(el.dataset.id).showPopover(); return false; },  // Compare, Views or Help, from the View menu
+  studio: () => { closeView(); openStudio(); return false; },  // Lazy-loaded Animation & Video Export Studio
   addmenu: el => (openAdd(el), false),
   motion: () => (setMotion(!UX.smooth(), true), false),
   step: el => stepBy(+el.dataset.id),
@@ -3348,6 +3349,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 't') { ACTIONS.view(); render(true); }
   else if (e.key === 'v') { setKind(KINDS[(KINDS.indexOf(kindNow()) + 1) % KINDS.length]); render(true); }
   else if (e.key === 'm') setMotion(!UX.smooth(), true);
+  else if (e.key === 'e') { e.preventDefault(); openStudio(); }
   else if (e.key === 'c') { e.preventDefault(); $('compare').togglePopover(); }
   else if (e.key === '?') $('help').togglePopover();
   else if (e.key === 'b') { e.preventDefault(); $('bfind').focus(); }
@@ -3443,6 +3445,7 @@ function syncMenu(chosen) {
   for (const el of document.querySelectorAll('#costrow [data-act="cost"]')) setAttr(el, 'aria-pressed', el.dataset.id === S.bx);
   syncLiveUi();
 }
+let studioRecorder = null, studioLoading = null;
 function render(step = false, fromLive = false) {
   const started = performance.now(), mode = sheetMode(), graphs = mode !== 'table';
   if (!dims.w) takeDims();
@@ -3478,6 +3481,7 @@ function render(step = false, fromLive = false) {
   if (touched || !graphs) later(fadeAll);
   save(step);
   announce(list.length);
+  if (studioRecorder && !fromLive) studioRecorder(captureState());
   measure('aa:render', started, { mode, rows: list.length });
 }
 
@@ -3561,3 +3565,180 @@ if (liveSpeedOn) refreshLiveSpeeds();
 setTimeout(checkFreshData, 1500);
 performance.mark('aa:ready');
 if (!store.get('aa-met-compare') && !comparing()) $('viewmenu').classList.add('fresh');
+
+// ---- Lazy-Loaded Animation & Video Export Studio Bridge ----
+const EXPORT_URL = 'export.js';
+
+function captureState() {
+  return {
+    S: structuredClone(S),
+    L: structuredClone(L),
+    speedTier,
+    liveSpeedOn,
+    barScroll: barScroll.get(S.y) ?? 0,
+    dark: matchMedia('(prefers-color-scheme: dark)').matches,
+  };
+}
+
+function applyState(snap, { silent = false } = {}) {
+  if (!snap?.S) return;
+  S = clean(structuredClone(snap.S));
+  if (snap.L) L = { ...LOCAL_DEFAULT, ...structuredClone(snap.L) };
+  if (snap.speedTier) speedTier = snap.speedTier;
+  if (typeof snap.liveSpeedOn === 'boolean') liveSpeedOn = snap.liveSpeedOn;
+  if (Number.isFinite(snap.barScroll)) barScroll.set(S.y, snap.barScroll);
+  applyPlans();
+  if (!silent) {
+    drawPanel();
+    syncLiveUi();
+    render();
+  }
+}
+
+function buildFrameScene(snap, w, h, margin) {
+  const prevS = S, prevL = L, prevSpeed = speedTier, prevLive = liveSpeedOn;
+  const planSig = (s, l, st) => JSON.stringify([s.plans, s.tier, l, st]);
+  const needPlans = planSig(prevS, prevL, prevSpeed) !== planSig(snap.S, snap.L || prevL, snap.speedTier || prevSpeed);
+  try {
+    S = clean(structuredClone(snap.S));
+    if (snap.L) L = { ...LOCAL_DEFAULT, ...structuredClone(snap.L) };
+    if (snap.speedTier) speedTier = snap.speedTier;
+    if (typeof snap.liveSpeedOn === 'boolean') liveSpeedOn = snap.liveSpeedOn;
+    if (needPlans) applyPlans();
+    prepareStage();
+    const x = S.x, y = S.y, cx = COL.get(x), cy = COL.get(y);
+    const pool = poolOf(x, y);
+    const { every: latestEvery, allEvery, base } = stage.get(pool);
+    const timeline = cx.f === 'd' && !comparing();
+    const every = timeline ? allEvery : latestEvery;
+    const [atX, atY] = [reader(x), reader(y)];
+
+    if (S.bars) {
+      const points = [];
+      for (const r of every) { const py = atY(r); if (Number.isFinite(py)) points.push({ r, x: atX(r), y: py }); }
+      const way = c => c.low || c.f === 'd' ? -1 : 1, twin = !!cx.scale && cx.scale === cy.scale;
+      const front = new Set(comparing() || twin ? [] : Chart.frontier(points.filter(p => Number.isFinite(p.x)), way(cx), way(cy)).map(p => p.r));
+      const list = points.filter(p => base.has(p.r) || front.has(p.r)).sort((a, b) => (b.y - a.y) * (cy.low ? -1 : 1));
+      const values = list.map(p => p.y), top = Math.max(...values), bottom = Math.min(...values), floor = Math.min(0, bottom);
+      const log = modeOf('y', y) === 'log' && cy.f !== 'd' && values.length > 0 && values.every(v => v >= 0) && values.some(v => v > 0);
+      const least = log ? Math.min(...values.filter(v => v > 0)) / 2 : 0;
+      const along = cy.f === 'd' ? v => (v - bottom + 30 * 864e5) / (top - bottom + 30 * 864e5)
+        : log ? v => (Math.log10(Math.max(v, least)) - Math.log10(least)) / (Math.log10(top) - Math.log10(least) || 1)
+        : v => (v - floor) / (top - floor || 1);
+      const n = list.length || 1;
+      const col = Math.max(54, Math.min(76, Math.floor((w - 16) / Math.min(n, 24))));
+      const label = 66;
+      const avail = Math.max(120, h - (margin?.t ?? 12) - (margin?.b ?? 10));
+      const both = !!S.priceBars && avail >= 320;
+      const boxH = both ? Math.floor((avail + label - 16) / 2) : avail;
+      const span = Math.max(48, boxH - label - 30);
+      const base2 = boxH + 14, span2 = Math.max(40, span - 20);
+      const priceKey = both && span2 >= 50 ? S.priceBars : '', atPrice = priceKey && reader(priceKey);
+      const prices = priceKey ? list.map(p => atPrice(p.r)) : [], shown = prices.filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
+      const cap = shown.length ? shown[Math.floor((shown.length - 1) * 0.8)] : 0, priceOn = !!priceKey && cap > 0;
+      const pins = new Set(S.pins), step = col + 1, pad = 8;
+      const items = list.map((p, i) => {
+        const r = p.r, m = markOf(r), [fam, effort] = barName(r);
+        const price = priceOn ? prices[i] : NaN, priced = Number.isFinite(price) && price >= 0;
+        return {
+          i, slug: r.slug, model: r.model, fam, effort,
+          p: along(p.y), q: priced ? Math.min(1, price / cap) : 0,
+          priced, clip: priced && price > cap,
+          front: S.frontier && front.has(r), pinned: pins.has(r.slug),
+          hollow: m.hollow, shape: m.shape, color: m.pair,
+          vText: show(r, y), sText: Number.isFinite(p.x) ? show(r, x) : '–',
+          v2Text: priced ? show(r, priceKey) : '',
+        };
+      });
+      const maxScroll = Math.max(0, 16 + list.length * step - w);
+      const curScroll = Math.min(snap.barScroll ?? 0, maxScroll);
+      const labsShown = [...new Set(list.map(p => p.r.creator))].filter(Boolean).slice(0, 10).map(lab => ({ lab, c: colorOf(lab) }));
+      return {
+        kind: 'bars', xCol: cx, yCol: cy, labsShown, priceCap: priceOn ? show({ [priceKey]: cap }, priceKey) : '', priceKey,
+        scene: {
+          vert: true, w, h, scroll: curScroll, step, col, pad, label, span, span2: priceOn ? span2 : 0, base2,
+          rowW: Math.max(1, w - 26), items, sameMode: true,
+          empty: list.length ? '' : 'No model has a value for this metric.',
+        },
+      };
+    }
+
+    let points = [];
+    for (const r of every) { const px = atX(r), py = atY(r); if (Number.isFinite(px) && Number.isFinite(py)) points.push({ r, x: px, y: py }); }
+    if (timeline) {
+      const sign = cy.low ? -1 : 1, best = new Map();
+      for (const p of points) { const q = best.get(p.r.model); if (!q || p.y * sign > q.y * sign) best.set(p.r.model, p); }
+      const keep = new Set(best.values());
+      points = points.filter(p => keep.has(p) || S.pins.includes(p.r.slug));
+    }
+    const drawing = Chart.draw({
+      points, keep: r => base.has(r), w, h, big: true, x: cx, y: cy,
+      margin: margin || { l: 54, r: 16, t: 16, b: 28 },
+      mode: { x: modeOf('x', x), y: modeOf('y', y) }, zoom: S.zoom,
+      show: timeline ? { ...S, lines: false } : S, pins: new Set(S.pins), mark: markOf, compare: comparing(),
+      api: isPlan(x) || isPlan(y) ? atApiRate : null,
+    });
+    const labsShown = [...new Set(points.map(p => p.r.creator))].filter(Boolean).slice(0, 10).map(lab => ({ lab, c: colorOf(lab) }));
+    return {
+      kind: 'dots', drawing, xCol: cx, yCol: cy, labsShown,
+      apiCount: drawing.apis, farCount: drawing.far?.length ?? 0,
+    };
+  } finally {
+    S = prevS; L = prevL; speedTier = prevSpeed; liveSpeedOn = prevLive;
+    if (needPlans) applyPlans();
+    prepareStage();
+  }
+}
+
+function describeDiff(a, b) {
+  if (!a?.S || !b?.S) return { keys: [], summary: '' };
+  const sA = a.S, sB = b.S, lA = a.L || LOCAL_DEFAULT, lB = b.L || LOCAL_DEFAULT;
+  const keys = [], parts = [];
+  const bas = s => s.priced ? 'sub' : s.apiOnly ? 'api' : 'both';
+  if (sA.xscale !== sB.xscale) { keys.push('xscale'); parts.push(`X: ${sA.xscale.toUpperCase()} → ${sB.xscale.toUpperCase()}`); }
+  if (sA.yscale !== sB.yscale) { keys.push('yscale'); parts.push(`Y: ${sA.yscale.toUpperCase()} → ${sB.yscale.toUpperCase()}`); }
+  if (bas(sA) !== bas(sB)) { keys.push('basis'); const lb = { sub: 'Sub', both: 'Both', api: 'API' }; parts.push(`${lb[bas(sA)]} → ${lb[bas(sB)]}`); }
+  if (sA.tier !== sB.tier) { keys.push('tier'); const tf = t => t ? `$${t}` : 'Top'; parts.push(`Plan ${tf(sA.tier)} → ${tf(sB.tier)}`); }
+  if (!!lA.on !== !!lB.on || (lA.on && lB.on && lA.preset !== lB.preset)) { keys.push('local'); parts.push(lB.on ? `Local ${lB.name.split(' (')[0]} On` : 'Local Off'); }
+  if ((a.speedTier || 'std') !== (b.speedTier || 'std')) { keys.push('speedTier'); parts.push(`Speed: ${b.speedTier}`); }
+  if (!!sA.bars !== !!sB.bars) { keys.push('bars'); parts.push(sB.bars ? 'Vertical Bars' : 'Dots'); }
+  if (sA.priceBars !== sB.priceBars && (sA.bars || sB.bars)) { keys.push('priceBars'); parts.push(sB.priceBars ? 'Price Bars On' : 'Price Bars Off'); }
+  if (sA.frontier !== sB.frontier) { keys.push('frontier'); parts.push(sB.frontier ? 'Frontier On' : 'Frontier Off'); }
+  if (sA.lines !== sB.lines) { keys.push('lines'); parts.push(sB.lines ? 'Effort Lines On' : 'Effort Lines Off'); }
+  if (sA.labels !== sB.labels) { keys.push('labels'); parts.push(sB.labels ? 'Labels On' : 'Labels Off'); }
+  if (sA.trim !== sB.trim) { keys.push('trim'); parts.push(sB.trim ? 'Edge Outliers On' : 'Edge Outliers Off'); }
+  if (sA.latest !== sB.latest) { keys.push('latest'); parts.push(sB.latest ? 'Latest Only' : 'All Versions'); }
+  if (sA.x !== sB.x) { keys.push('x'); parts.push(`X → ${COL.get(sB.x)?.l || sB.x}`); }
+  if (sA.y !== sB.y) { keys.push('y'); parts.push(`Y → ${COL.get(sB.y)?.l || sB.y}`); }
+  if (JSON.stringify(sA.pins) !== JSON.stringify(sB.pins)) { keys.push('pins'); parts.push(sB.pins.length ? `Pin ${sB.pins.length}` : 'Unpin'); }
+  if (JSON.stringify(sA.zoom) !== JSON.stringify(sB.zoom)) { keys.push('zoom'); parts.push(sB.zoom ? 'Zoom In' : 'Zoom Reset'); }
+  return { keys, summary: parts.slice(0, 3).join(' · ') || 'Hold' };
+}
+
+window.StudioBridge = {
+  captureState,
+  applyState,
+  buildFrameScene,
+  describeDiff,
+  colLabel: k => COL.get(k)?.l || k,
+  colInfo: k => COL.get(k),
+  allColors: () => Object.values(DATA.colors || {}).flat(),
+  darkNow: () => matchMedia('(prefers-color-scheme: dark)').matches,
+  setRecorder: fn => { studioRecorder = fn; },
+  listMetrics: () => [...COL.values()].filter(c => plottable(c.k)).map(c => ({ k: c.k, l: c.l })),
+  listTopBenchmarks: () => walk.slice(0, 20).map(w => ({ x: w.x, y: w.y, l: COL.get(w.y)?.l || w.y })),
+  gpuPresets: () => GPU_PRESETS,
+};
+
+function openStudio() {
+  if (window.BenchStudio) return window.BenchStudio.open();
+  if (studioLoading) return;
+  UX.toast('Loading Animation Studio…');
+  studioLoading = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = EXPORT_URL;
+    s.onload = () => { studioLoading = null; UX.dismiss(); window.BenchStudio?.open(); resolve(); };
+    s.onerror = err => { studioLoading = null; UX.toast('Failed to load export.js'); reject(err); };
+    document.head.append(s);
+  });
+}

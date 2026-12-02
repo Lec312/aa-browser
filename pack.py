@@ -40,9 +40,19 @@ def pack(out, shrink):
     def joined(files):  # classic scripts share one global scope, so one after another they behave as they did apart
         return ';\n'.join((ROOT / f).read_text(encoding='utf-8').strip() for f in files) + '\n'
 
-    parts = {'style': (style, 'css'), 'data': (joined(data), 'js'), 'code': (joined(code), 'js')}
     out.mkdir(parents=True, exist_ok=True)
     named = {}
+    code_text = joined(code)
+    # Emit export.js as a separate lazy-loaded hashed chunk so initial page load stays untouched
+    if (ROOT / 'export.js').exists():
+        exp_text = (ROOT / 'export.js').read_text(encoding='utf-8')
+        exp_raw = (minify(exp_text, 'js') if shrink else exp_text).encode('utf-8')
+        exp_name = f'export.{hashlib.sha256(exp_raw).hexdigest()[:10]}.js'
+        (out / exp_name).write_bytes(exp_raw)
+        named['export'] = exp_name
+        code_text = code_text.replace("const EXPORT_URL = 'export.js'", f"const EXPORT_URL = {exp_name!r}", 1)
+
+    parts = {'style': (style, 'css'), 'data': (joined(data), 'js'), 'code': (code_text, 'js')}
     for kind, (text, ext) in parts.items():
         raw = (minify(text, ext) if shrink else text).encode('utf-8')
         named[kind] = f'{kind}.{hashlib.sha256(raw).hexdigest()[:10]}.{ext}'
@@ -55,8 +65,8 @@ def pack(out, shrink):
     page = page.replace('</html>', "<script>addEventListener('load', () => navigator.serviceWorker?.register('sw.js'))</script>\n</html>")
     (out / 'index.html').write_text(page, encoding='utf-8')
 
-    files = sorted(named.values())
-    version = hashlib.sha256(' '.join(files).encode()).hexdigest()[:10]  # a new build is a new worker, which keeps the new files
+    files = sorted(v for k, v in named.items() if k != 'export')
+    version = hashlib.sha256(' '.join(sorted(named.values())).encode()).hexdigest()[:10]  # a new build is a new worker, which keeps the new files
     header = f'const VERSION = {version!r}, FILES = {files!r};\n'
     (out / 'sw.js').write_text(header + (ROOT / 'sw.js').read_text(encoding='utf-8'), encoding='utf-8')
     for f in sorted(out.iterdir()):
