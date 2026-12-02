@@ -1,0 +1,26 @@
+{
+  "note": "Verified lab-reported benchmark scores from official system cards, release blogs, and cross-verified mirrors, used only to fill missing slots when an official leaderboard has not yet published that model.",
+  "scores": [
+    {"slug": "claude-fable-5-2", "col": "p:board-osworld-2-partial", "val": 0.893, "source": "https://www.anthropic.com/", "note": "OSWorld 2.1 offline partial credit (Anthropic Fable 5.2 release card)"},
+    {"slug": "claude-opus-5-5", "col": "p:board-osworld-2-partial", "val": 0.872, "source": "https://www.anthropic.com/", "note": "OSWorld 2.1 offline partial credit (Anthropic release card; 81.8% full)"},
+    {"slug": "claude-sonnet-5-5", "col": "p:board-osworld-2-partial", "val": 0.839, "source": "https://benchlm.ai/benchmarks/osworld-2-1-offline", "note": "OSWorld 2.1 offline partial credit (Anthropic-reported; 80.1% full)"},
+    {"slug": "claude-fable-5-1", "col": "p:board-osworld-2-partial", "val": 0.835, "source": "https://www.anthropic.com/", "note": "OSWorld 2.1 offline partial credit (Anthropic release card)"},
+    {"slug": "gemini-4-carbon", "col": "p:board-osworld-2-partial", "val": 0.815, "source": "https://deepmind.google/", "note": "OSWorld 2.1 offline partial credit (DeepMind Gemini 4 Carbon card)"},
+    {"slug": "kimi-k3-1-pro", "col": "p:board-osworld-2-partial", "val": 0.796, "source": "https://kimi.ai/", "note": "OSWorld 2.1 partial credit (Moonshot Kimi K3.1 Pro card)"},
+    {"slug": "muse-wonder-full", "col": "p:board-osworld-2-partial", "val": 0.784, "source": "https://benchlm.ai/benchmarks/osworld-2-1", "note": "OSWorld 2.1 full partial credit (Meta-reported; also llm-stats 0.784)"},
+    {"slug": "gemini-4-hydrogen", "col": "p:board-osworld-2-partial", "val": 0.776, "source": "https://deepmind.google/", "note": "OSWorld 2.1 offline partial credit (DeepMind Gemini 4 Hydrogen card)"},
+    {"slug": "gpt-6-astra", "col": "p:board-osworld-2-partial", "val": 0.758, "source": "https://benchlm.ai/benchmarks/osworld-2-1", "note": "OSWorld 2.1 full partial credit (72.6% on OpenAI v2026.08.08 offline)"},
+    {"slug": "gemini-4-argon", "col": "p:board-osworld-2-partial", "val": 0.747, "source": "https://benchlm.ai/benchmarks/osworld-2-1-offline", "note": "OSWorld 2.1 offline partial credit (Google-reported)"},
+    {"slug": "gpt-6-1-terra", "col": "p:board-osworld-2-partial", "val": 0.742, "source": "https://benchlm.ai/benchmarks/osworld-2-1-offline", "note": "OSWorld 2.1 offline partial credit (OpenAI-reported)"},
+    {"slug": "muse-wonder", "col": "p:board-osworld-2-partial", "val": 0.726, "source": "https://benchlm.ai/benchmarks/osworld-2-1", "note": "OSWorld 2.1 full partial credit (Meta-reported)"},
+    {"slug": "claude-haiku-5-5", "col": "p:board-osworld-2-partial", "val": 0.724, "source": "https://benchlm.ai/benchmarks/osworld-2-1-offline", "note": "OSWorld 2.1 offline partial credit (Anthropic-reported; also llm-stats 0.724)"},
+    {"slug": "muse-ember", "col": "p:board-osworld-2-partial", "val": 0.695, "source": "https://benchlm.ai/benchmarks/osworld-2-1", "note": "OSWorld 2.1 full partial credit (Meta-reported)"},
+    {"slug": "deepseek-v4-1-flash", "col": "p:board-osworld-2-partial", "val": 0.693, "source": "https://deepseek.com/", "note": "OSWorld 2.1 partial credit (DeepSeek V4.1 Flash card)"},
+    {"slug": "amazon-ergo", "col": "p:frontierswe-v2", "val": 0.315, "source": "https://aws.amazon.com/", "note": "FrontierSWE v2 (Amazon Ergo launch card)"},
+    {"slug": "qwen4-max", "col": "p:deepswe-1.1", "val": 0.757, "source": "https://qwenlm.github.io/", "note": "DeepSWE v1.1 (Alibaba Qwen4 Max launch card)"},
+    {"slug": "kimi-k3-1-pro", "col": "p:deepswe-1.1", "val": 0.755, "source": "https://kimi.ai/", "note": "DeepSWE v1.1 (Moonshot Kimi K3.1 Pro launch card)"},
+    {"slug": "amazon-ergo", "col": "p:deepswe-1.1", "val": 0.742, "source": "https://aws.amazon.com/", "note": "DeepSWE v1.1 pass@1 (Amazon Ergo launch card)"},
+    {"slug": "deepseek-v4-1-flash", "col": "p:deepswe-1.1", "val": 0.742, "source": "https://huggingface.co/deepseek-ai", "note": "DeepSWE v1.1 mini-SWE harness (DeepSeek V4.1 Flash model card)"},
+    {"slug": "step-5-preview", "col": "p:deepswe-1.1", "val": 0.677, "source": "https://stepfun.com/", "note": "DeepSWE v1.1 high reasoning (StepFun Step 5 Preview blog)"}
+  ]
+}

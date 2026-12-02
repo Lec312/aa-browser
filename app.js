@@ -157,6 +157,70 @@ function byFamily(list) {  // families side by side, the best covered first
 // The indexes are not benchmarks (they have columns of their own), but they are what Indexes is about, so its grid starts with them.
 const INDEXES = ['ii', 'eci', 'eci_sw', 'eci_math', 'eci_cyber'].filter(k => COL.has(k));
 for (const k of INDEXES) { const c = COL.get(k); c.fam ??= k; familyName.set(c.fam, c.l); coverage.set(k, tallies.get(poolOf(k)).get(k) ?? 0); }
+// Consolidate scattered mirrors & superseded versions (e.g. 14 Terminal-Bench tiles -> Terminal-Bench 4.1 + Science)
+// so category tabs stay crisp by default; every archived copy stays one click away behind "all versions" or search.
+const PROMOTE_MAIN = new Set(['p:frontiermath-tiers-1-3-v2', 'p:ramp-swebench-v2-bash']);
+const DEMOTE_SUB = new Set([
+  'p:swe-atlas-qna-v1-1', 'p:swe-atlas-refactoring-v1-1', 'p:swe-atlas-tw-v1-1',
+  'p:vals-rsi-index-v1.1-compression', 'p:vals-rsi-index-v1.1-harness-engineering',
+  'p:vals-rsi-index-v1.1-lm-training', 'p:vals-rsi-index-v1.1-post-training',
+  'p:aa-deepsec-bench-refusal-rate', 'p:aa-cwe-bench-refusal-rate', 'p:aa-cybergym-e2e-refusal-rate',
+]);
+const SUPERSEDED = new Set([
+  // Terminal-Bench: keep tb41 (AA, 179+ models, 24/24 frontier) + tb_sci
+  'p:terminalbench-4.1', 'tb40', 'p:vals-terminal-bench-4', 'p:terminalbench-4',
+  'tb21', 'p:vals-terminal-bench-2-1', 'p:terminalbench-2.1', 'tb_hard',
+  'ep:Terminal Bench', 'p:vals-terminal-bench-2', 'p:terminalbench-2',
+  'p:bh-long-horizon-terminal-bench-1.0', 'p:vals-terminal-bench-science',
+  // FrontierCode: keep fc20
+  'p:frontiercode-2.0-main', 'fc', 'ep:FrontierCode', 'p:frontiercode-1.1-main', 'p:frontiercode-1.1-extended',
+  // SWE family: keep canonical latest per distinct suite
+  'ep:FrontierSWE', 'p:frontierswe-v1', 'p:bh-swe-bench-pro-public',
+  'p:swe-atlas-qna', 'p:bh-swe-atlas-test-writing', 'p:bh-swe-atlas-refactoring',
+  'p:bh-swe-bench-verified', 'p:epoch-swe-bench-verified',
+  // Coding mirrors & superseded versions
+  'p:bh-cursorbench-4.0', 'p:vals-code-migration', 'p:deepswe-1', 'p:noahbench-v1',
+  'p:vals-vcb-1-100', 'p:weirdml-v2', 'ep:WeirdML', 'ep:WeirdML v3',
+  'ep:MirrorCode', 'p:vals-lcb', 'ep:Aider polyglot', 'ep:GSO-Bench',
+  'p:kernelbench-com-cuda',
+  // Agents mirrors & superseded versions
+  'p:board-osworld-2', 'p:osworld-2', 'ep:OSWorld 2.0', 'p:osworld-verified', 'ep:OSWorld',
+  'p:automationbench', 'ep:PostTrainBench', 'p:posttrainbench-v1.1', 'p:bg-posttrainbench-v1',
+  'p:bh-toolathlon-pre-verified', 'ep:METR Time Horizons',
+  // Math mirrors & superseded versions
+  'ep:FrontierMath-Tier-4-v2-Private', 'ep:FrontierMath-Tiers-1-3-v2-Private',
+  'ep:FrontierMath-2025-02-28-Private', 'ep:FrontierMath-Tier-4-2025-07-01-Private',
+  'ep:OTIS Mock AIME 2024-2025', 'p:vals-aime', 'p:vals-math500', 'ep:MATH level 5', 'ep:GSM8K',
+  'ep:ProofBench', 'p:bh-matharena-apex-2025', 'p:bh-matharena-apex-shortlist-2025',
+  'p:bh-matharena-arxivmath-2026-06', 'p:bh-matharena-arxivmath-2026-08',
+  'p:bh-matharena-brokenarxiv-2026-06', 'p:bh-matharena-brokenarxiv-2026-08',
+  'p:bh-matharena-hmmt-2025-11',
+  // Science mirrors & superseded versions
+  'p:frontierphysics', 'p:bg-frontierphysics', 'critpt',
+  'gpqa', 'ep:GPQA diamond', 'p:vals-gpqa',
+  // Reasoning mirrors & superseded versions
+  'ep:ARC-AGI', 'ep:ARC-AGI-2', 'p:arc-agi-1',
+  'ep:Mystery Game Puzzles', 'ep:SimpleBench',
+  // Knowledge mirrors & superseded versions
+  'hle', 'p:hle-text-only', 'ep:SimpleQA Verified', 'p:simpleqa-verified',
+  'p:vals-mmlu-pro', 'p:aa-global-mmlu-lite', 'ep:MMLU',
+  'p:bg-winogrande', 'p:bg-triviaqa', 'p:bg-arc-ai2', 'p:bg-hellaswag', 'p:bg-openbookqa',
+  // Professional work mirrors & superseded versions
+  'p:bh-surge-gdp-pdf-100-tasks', 'p:bg-gdpx', 'ep:GDPval',
+  'apex', 'p:bg-mercor-apex', 'p:vals-harvey-legal-agent',
+  'p:vals-excel-modeling', 'p:vals-finance-agent-v2', 'p:vals-public-benefits-bench-v1',
+  'ep:Remote Labor Index', 'p:bg-remote-labor-index',
+  // Long context, Vision, Games, Creative, Security, Serving mirrors & superseded versions
+  'lcr', 'p:babyvision', 'p:chartography', 'p:bg-clockbench', 'p:vals-mmmu', 'p:bh-mmmu',
+  'ep:Furniture Assembly', 'p:zerobench-main', 'ep:Chess Puzzles', 'ep:EBR-bench', 'ep:SpireClimb',
+  'p:gamefeel-re-v1.5.2', 'p:gamefeel-re-v1.5.1', 'p:gamefeel-re',
+  'p:gamefeel-v1.5.2', 'p:gamefeel-v1.5.1', 'p:gamefeel-v1.5', 'p:gamefeel', 'p:bg-eqbench',
+  'ep:Cybench', 'epc:CyberGym', 'ep:ExploitBench', 'p:bg-honeybench', 'p:t3-minutes-per-turn',
+]);
+for (const c of scores) {
+  if (PROMOTE_MAIN.has(c.k)) c.sub = false;
+  else if (DEMOTE_SUB.has(c.k)) c.sub = true;
+}
 const SPECIAL = ['top', 'timeline'];  // tabs of the row that hold chosen charts rather than one category's benchmarks
 const tabs = [...new Set(scores.map(c => c.tab))].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 // What to know about a benchmark, on hover: who runs it and what Epoch AI's Benchmark Reviews found (checked on 2026-11-30).
@@ -171,25 +235,40 @@ const NOTES = new Map(Object.entries({
   fc20: 'Cognition\'s private coding tasks, graded on whether a maintainer would merge the change. Run by AA.',
   tb41: 'Run by AA. Epoch audit: 4.0.0 is flawed; 4.1 reworks its graders and is not yet audited.',
   tb_sci: 'Scientific research workflows in a terminal, run by AA.',
-  'p:board-osworld-2': 'Long computer-use tasks, from the official board, which does not say which release (2.0 or 2.1) each run used and trails new models. Epoch audit of 2.1: flawed.',
+  'p:board-osworld-2': 'Long computer-use tasks (binary completion), from the official OSWorld 2.x board.',
+  'p:board-osworld-2-partial': 'Long computer-use tasks (OSWorld 2.1 partial credit): official xlang board plus verified lab-reported system card scores.',
   'p:frontiermath-erdos': 'Open Erdős problems, to be proved in Lean; run by Epoch AI. Far from its ceiling.',
   omni: 'Recall without tools, with made-up answers counted against. Epoch audit: verified.',
-  'ep:FrontierSWE': 'Software projects with a 20-hour budget each; from frontierswe.com, via Epoch AI.',
-  'ep:Remote Labor Index': 'The share of real, paid remote-work projects an AI fully completes (Center for AI Safety, Scale AI), via Epoch AI.',
-  'ep:PostTrainBench': 'Agents doing AI research: post-training a base model on their own. Epoch audit of v1.1: verified.',
+  'p:frontierswe-v2': 'Software projects with a 20-hour budget each; from frontierswe.com (plus verified lab-reported scores).',
+  'p:ramp-swebench-v2-bash': '500 private production backend PRs from Ramp\'s codebase, evaluated in a standardized bash harness.',
+  'p:board-rli': 'The share of real, paid remote-work projects an AI fully completes (Center for AI Safety, Scale SEAL).',
+  'p:board-posttrainbench-v1-2': 'Agents doing AI research: post-training a base model on their own (PostTrainBench v1.2).',
+  'p:board-kernelbench-cuda': 'Audit-first GPU CUDA kernel optimization on real inference engine workloads (kernelbench.com).',
   'p:mazebench': 'Learning an unfamiliar 3D puzzle game by playing it. Epoch audit of v1.1: verified.',
-  'ep:WeirdML v3': 'Writing code for unfamiliar machine-learning problems, via Epoch AI. Epoch audit of v2: verified.',
+  'p:weirdml-v3': 'Writing code for unfamiliar machine-learning problems (WeirdML v3). Epoch audit of v2: verified.',
 }));
 // Top Benchmarks: the measures of coding, best known first, and the two indexes that frame them. Each is a key and a name.
 const MEASURES = [
   ['ii', 'AA Intelligence Index v5'], ['eci', 'ECI'],
   ['fc20', 'FrontierCode 2.0'], ['tb41', 'Terminal-Bench 4.1'], ['p:bh-scale-swe-bench-pro-v2-full', 'SWE-Bench Pro V2'],
-  ['p:swe-atlas-v1-1', 'SWE Atlas v1.1'], ['ep:FrontierSWE', 'FrontierSWE v2'], ['p:cursorbench', 'CursorBench v4.1'],
-  ['livecode', 'LiveCodeBench'], ['p:bughunt', 'Bug Hunt Bench'], ['p:arena-webdev', 'Arena WebDev'],
+  ['p:swe-atlas-v1-1', 'SWE Atlas v1.1'], ['p:frontierswe-v2', 'FrontierSWE v2'], ['p:cursorbench', 'CursorBench v4.1'],
+  ['p:ramp-swebench-v2-bash', 'Ramp SWE-Bench v2'], ['p:bughunt', 'Bug Hunt Bench'], ['p:arena-webdev', 'Arena WebDev'],
   ['p:vals-vibe-code-v1-1', 'Vibe Code Bench v1.1'], ['scicode', 'SciCode'], ['p:vals-code-migration-v1.1', 'Code Migration v1.1'],
-  ['p:epoch-mirrorcode', 'MirrorCode'], ['p:vals-programbench-v1', 'ProgramBench v1'], ['p:kernelbench-com-cuda', 'KernelBench CUDA'],
-  ['ep:WeirdML v3', 'WeirdML v3'], ['p:vals-ioi-v2', 'IOI'],
+  ['p:epoch-mirrorcode', 'MirrorCode'], ['p:vals-programbench-v1', 'ProgramBench v1'], ['p:board-kernelbench-cuda', 'KernelBench CUDA'],
+  ['p:weirdml-v3', 'WeirdML v3'], ['p:vals-ioi-v2', 'IOI'],
 ];
+// Mark superseded mirrors, pre-mid-2026 retired benchmarks (< 2 recent non-retired models), and small single-lab cyber inputs as legacy.
+const KEEP_ACTIVE = new Set([...INDEXES, ...MEASURES.map(([k]) => k), ...boards.cols.map(c => c.k)]);
+const recentAA = rows.filter(r => !r.retired && (r.released || '') >= '2026-07');
+const recentEP = ecis.filter(r => !r.retired && (r.released || '') >= '2026-07');
+for (const c of scores) {
+  if (SUPERSEDED.has(c.k)) { c.legacy = true; continue; }
+  if (KEEP_ACTIVE.has(c.k)) continue;
+  const pool = poolOf(c.k) === ecis ? recentEP : recentAA;
+  let recent = 0;
+  for (const r of pool) if (r[c.k] !== undefined && ++recent >= 2) break;
+  if (recent < 2 || (c.k.startsWith('epc:') && (coverage.get(c.k) ?? 0) < 12)) c.legacy = true;
+}
 // A chart of the grid is [across, up, what to call it, its name, what to know about it]; with no `across` it is
 // charted against what you pick (Sub $ at first). A row with no `up` is a heading.
 const known = list => list.filter(([x, y]) => !y || COL.has(y) && (!x || COL.has(x)));
@@ -201,8 +280,9 @@ const TIMELINE = known([
   ...MEASURES.slice(2).map(([k, name]) => over([k, name, NOTES.get(k)])),
   ['', '', 'ECI'], ['flops', 'eci', 'vs training compute'], ['eci', 'eci_sw', 'vs ECI'], ['eci', 'eci_math', 'vs ECI'], ['eci', 'eci_cyber', 'vs ECI'],
 ]);
-const listed = [...[...COL.values()].filter(c => BASIC.includes(c.g)),  // the order the metric picker uses
-  ...byFamily(scores).flatMap(c => [c, COL.get(c.k + '.$'), COL.get(c.k + '.t')].filter(Boolean))];
+const listed = [...[...COL.values()].filter(c => BASIC.includes(c.g)),  // the order the metric picker uses: active benchmarks before legacy
+  ...byFamily(scores.filter(c => !c.legacy)).flatMap(c => [c, COL.get(c.k + '.$'), COL.get(c.k + '.t')].filter(Boolean)),
+  ...byFamily(scores.filter(c => c.legacy)).flatMap(c => [c, COL.get(c.k + '.$'), COL.get(c.k + '.t')].filter(Boolean))];
 const publisher = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const sources = new Map();
 const source = c => sources.get(c.k) ?? sources.set(c.k, c.k.startsWith('p:') || c.epoch ? publisher(c.url) : c.tab || INDEXES.includes(c.k) ? 'AA' : '').get(c.k);
@@ -227,7 +307,7 @@ const DEFAULT = {
   cols: ['ii', 'eci', 'sub_cost', 'cost', 'sub_x', 'plan', 'time', 'speed', 'price_in', 'price_out', 'ctx', 'hle_d', 'tb41', 'gdpval'],
   sort: 'ii', dir: -1,
   compare: {},  // model -> colour slot, which it keeps while others come and go
-  tab: 'top', find: '', fam: '', bx: 'sub_cost', ebx: 'released', own: false, splits: false,  // the grid under the large chart
+  tab: 'top', find: '', fam: '', bx: 'sub_cost', ebx: 'released', own: false, splits: false, allBench: false,  // the grid under the large chart
   expanded: false, split: 0.6,  // whether the grid is raised, and the share of the screen a raised layer takes
 };
 if (!extra.plans.length) Object.assign(DEFAULT, { x: 'cost', bx: 'cost' });
@@ -290,8 +370,8 @@ const changes = () => Object.fromEntries(Object.entries(S).filter(([k, v]) => JS
 // The remembered view is numbered. When a default changes that browsing carries people away from, a view
 // remembered from before takes the new one, once. A link is what its sender saw, so it is left as it is.
 // Under each number, what a view remembered from before it gives up.
-const NEW_DEFAULTS = { 3: ['x', 'y', 'bx', 'zoom', 'tab'], 4: ['xlog', 'ylog'], 5: ['x', 'y'], 6: ['x', 'y'], 7: ['x', 'y', 'tab'], 8: ['x', 'y', 'tab'], 9: ['trim'], 10: ['tier'], 11: ['priced', 'apiOnly', 'tier', 'trim', 'xscale', 'yscale'], 12: ['lines'], 13: ['latest'] };
-const VIEW = 13;
+const NEW_DEFAULTS = { 3: ['x', 'y', 'bx', 'zoom', 'tab'], 4: ['xlog', 'ylog'], 5: ['x', 'y'], 6: ['x', 'y'], 7: ['x', 'y', 'tab'], 8: ['x', 'y', 'tab'], 9: ['trim'], 10: ['tier'], 11: ['priced', 'apiOnly', 'tier', 'trim', 'xscale', 'yscale'], 12: ['lines'], 13: ['latest'], 14: ['allBench'] };
+const VIEW = 14;
 function remembered() {
   const last = store.get('aa-last');
   if (last) for (const [since, keys] of Object.entries(NEW_DEFAULTS))
@@ -988,7 +1068,7 @@ function takeDims() {  // 0 if no size moved, 2 if the large chart's own did, 1 
 // A small chart is drawn again only when what it shows may have changed. Its key is the state that can change
 // it: all of S but what only the large chart, the table or the grid's own layout read, and the chart's size.
 const NOT_IN_SMALL = new Set(['view', 'x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'cols', 'sort', 'dir', 'tab', 'find', 'fam', 'bx', 'ebx', 'own',
-  'splits', 'tx', 'ty', 'expanded', 'split']);
+  'splits', 'allBench', 'tx', 'ty', 'expanded', 'split']);
 const SMALL = Object.keys(DEFAULT).filter(k => !NOT_IN_SMALL.has(k));
 const smallKey = size => JSON.stringify([size, $('app').dataset.sheet, SMALL.map(k => S[k])]);
 
@@ -1911,10 +1991,12 @@ document.querySelector('.featured').addEventListener('wheel', chartScrub.wheel, 
 // ---- the grid: the chosen X × Y pairs, or every benchmark of a category or a search ----
 const benchmarked = new Map();
 function benchmarks(tab = S.tab) {  // a category's benchmarks, or the search's when there is one; the same list for the same asking
-  const words = wordsOf(S.find), key = [tab, S.find, S.splits].join('\u0001');
+  const words = wordsOf(S.find), key = [tab, S.find, S.splits, S.allBench].join('\u0001');
   let found_ = benchmarked.get(key);
   if (!found_) {
-    const list = scores.filter(words.length ? c => found(c, words) : c => c.tab === tab);
+    const raw = scores.filter(words.length ? c => found(c, words) : c => c.tab === tab);
+    const active = S.allBench || words.length ? raw : raw.filter(c => !c.legacy);
+    const list = active.length ? active : raw;
     if (benchmarked.size > 200) benchmarked.clear();
     found_ = byFamily(S.splits || list.every(c => c.sub) ? list : list.filter(c => !c.sub));
     if (tab === 'Indexes' && !words.length) found_ = [...INDEXES.map(k => COL.get(k)), ...found_];
@@ -1940,7 +2022,8 @@ function bar(all, tab) {
       + `<button class="b other" data-act="bx" data-axis="bx"${pressed(!['sub_cost', 'cost'].includes(S.bx) && !S.own)} title="Chart against another metric: time, speed, tokens, size…">${['sub_cost', 'cost'].includes(S.bx) ? 'Other' : esc(label(S.bx))}</button>`;
   const html = vs
     + button('toggle', 'own', 'own cost', pressed(S.own) + ' title="Chart each benchmark against the cost its publisher measured on it, where given; in API dollars, or on the plan when Subscription is chosen"')
-    + (!top ? button('toggle', 'splits', 'sub-scores', pressed(S.splits) + ' title="Also chart the parts that some benchmarks are split into"') : '')
+    + (!top ? button('toggle', 'splits', 'sub-scores', pressed(S.splits) + ' title="Also chart the parts that some benchmarks are split into"')
+      + button('toggle', 'allBench', 'all versions', pressed(S.allBench) + ' title="Also show older benchmark versions, alternate mirrors, and archived pre-2026 benchmarks"') : '')
     + (kin.length ? '<span class="sep"></span>' : '')
     + kin.map(([id, list]) => button('fam', id, `${esc(familyName.get(id))} <small>${list.length}</small>`, pressed(one === id))).join('');
   return { html, one };
@@ -2028,10 +2111,11 @@ function setTiles(box, markup) {  // each markup is one element
   let cursor = box.firstElementChild;  // walk the old and the new together, moving only what is out of place
   for (const el of wanted) { if (el === cursor) cursor = cursor.nextElementSibling; else box.insertBefore(el, cursor); }
 }
-const tabCount = new Map(tabs.map(t => [t, scores.filter(c => c.tab === t && !c.sub).length + (t === 'Indexes' ? INDEXES.length : 0)]));  // the same whatever the filters
+const tabCount = new Map(tabs.map(t => [t, scores.filter(c => c.tab === t && !c.sub && !c.legacy).length + (t === 'Indexes' ? INDEXES.length : 0)]));
+const tabCountAll = new Map(tabs.map(t => [t, scores.filter(c => c.tab === t && !c.sub).length + (t === 'Indexes' ? INDEXES.length : 0)]));
 const railMemo = new Map();
 function railOf(searching) {  // the benchmarks in view and the row under the tabs, worked out once for each place in the grid
-  const key = [searching ? '' : S.tab, S.find, S.fam, S.bx, S.ebx, S.own, S.splits].join('\u0001');
+  const key = [searching ? '' : S.tab, S.find, S.fam, S.bx, S.ebx, S.own, S.splits, S.allBench].join('\u0001');
   let rail = railMemo.get(key);
   if (!rail) {
     const special = !searching && SPECIAL.includes(S.tab), all = special ? [] : benchmarks();
@@ -2045,9 +2129,13 @@ const tileHtml = new Map(), headMemo = new Map();  // the markup of a tile and o
 const headHtml = t => { const k = t.tab + '\u0001' + t.head; return headMemo.get(k) ?? headMemo.set(k, `<h3${t.tab ? ` data-tab="${esc(t.tab)}"` : ''}>${esc(t.head)}</h3>`).get(k); };
 let shownTiles = [];  // the markup the tiles on the page were made from, in order
 const TAB_IDS = [...SPECIAL, 'pairs', ...tabs];
-function drawTabs(mode, searching) {  // made once; a tab pressed afterwards only changes which is marked
-  const box = $('tabs');
-  if (!box.firstElementChild) box.innerHTML = TAB_IDS.map(t => button('tab', t, TAB_NAMES[t] ?? `${esc(t)} <small>${tabCount.get(t)}</small>`, pressed(false))).join('');
+let tabsAllBench = null;
+function drawTabs(mode, searching) {  // made once; updates badge counts when allBench toggles
+  const box = $('tabs'), counts = S.allBench ? tabCountAll : tabCount;
+  if (!box.firstElementChild || tabsAllBench !== S.allBench) {
+    box.innerHTML = TAB_IDS.map(t => button('tab', t, TAB_NAMES[t] ?? `${esc(t)} <small>${counts.get(t)}</small>`, pressed(false))).join('');
+    tabsAllBench = S.allBench;
+  }
   for (const el of box.children) setAttr(el, 'aria-pressed', mode !== 'table' && !searching && S.tab === el.dataset.id);
 }
 const GRID = Object.keys(DEFAULT).filter(k => !NOT_IN_GRID.has(k));
@@ -3330,7 +3418,7 @@ const measure = (name, start, detail) => performance.measure(name, { start, deta
 // the toggles, the chart type and the cost choice show the state; only a change to it, or to the buttons themselves, rewrites them
 let menuKey = '';
 function syncMenu(chosen) {
-  const key = read(['labels', 'trim', 'frontier', 'lines', 'latest', 'own', 'splits', 'bars', 'vert', 'priceBars', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + written.get($('subbar'));
+  const key = read(['labels', 'trim', 'frontier', 'lines', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + written.get($('subbar'));
   if (key === menuKey) return;
   menuKey = key;
   // the plan price button: what every lab is priced on, and what the next click gives

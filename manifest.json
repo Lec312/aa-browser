@@ -1,17 +1,20 @@
 {
-  "updated": "2026-12-02T18:17:50Z",
+  "updated": "2026-12-02T18:52:00Z",
   "data": "2026-12-02 16:19 UTC",
   "priors": "2026-12-02",
   "epoch": "2026-12-02",
   "boards": "2026-12-02",
-  "speeds": "2026-12-02 18:17 UTC",
+  "speeds": "2026-12-02 18:41 UTC",
   "etags": {
     "aa": "\"d4xxvt2vqckrnl\"",
     "aa_providers": "\"ncpx27jdx0238ax\"",
     "epoch": "\"16163f0e39dfc0aae0fdc597eb387052\"",
     "epoch_cyber": "\"39bafe3fc20a7653d47ec75bda217f21\"",
-    "arc": "\"102nijj2vdu179ew\"",
-    "priors": "\"1d87bf3593dbb6fa8ba58b9462b27618ae87298e7f6254ad1c93e5fde9d4a3ac\"",
+    "arc": "\"99135jlbf8179qe\"",
+    "osworld": "\"6b0e8757-5865\"",
+    "posttrainbench": "\"6b05d481-1722e\"",
+    "kernelbench": "\"270be0b4d363f1ec33aed2ce2d4773b6\"",
+    "priors": "\"04206aff8c4b2eb57a1f2bae9bd8999353551b62363dac51282ca3ae721a6a6f\"",
     "slopalytics": "\"df8b46068e104c44b8e59733b07e9fd2\""
   }
 }

@@ -25,7 +25,12 @@ BOARDS_OUT = ROOT / "boards.js"
 SPEEDS_OUT = ROOT / "speeds.js"
 MANIFEST_OUT = ROOT / "manifest.json"
 ARC_URL = "https://arcprize.org/leaderboard"
-OSWORLD_URL = "https://snorkel.ai/leaderboard/os-world-2-0/"  # the board OSWorld's 2.1 announcement points to
+OSWORLD_URL = "https://osworld-v2.xlang.ai/"
+OSWORLD_JSON_URL = "https://osworld-v2.xlang.ai/static/data/leaderboard/official-results.json"
+POSTTRAINBENCH_URL = "https://posttrainbench.com/scores-v1.2.js"
+KERNELBENCH_URL = "https://kernelbench.com/"
+RLI_URL = "https://labs.scale.com/leaderboard/rli"
+EXTRA_SCORES_FILE = ROOT / "extra-scores.json"
 PLANS_URL = "https://mypriors.com/api/plan-prices"
 SNAPSHOT_URL = "https://raw.githubusercontent.com/adamholter/priors/data-live/data/snapshots/latest.json.gz"
 OR_MODELS_URL = "https://openrouter.ai/api/v1/models"
@@ -38,6 +43,10 @@ WATCH_URLS = {
     "epoch": EPOCH_URL + "eci_scores.csv",
     "epoch_cyber": EPOCH_URL + "cyber/eci_scores.csv",
     "arc": ARC_URL,
+    "osworld": OSWORLD_JSON_URL,
+    "posttrainbench": POSTTRAINBENCH_URL,
+    "kernelbench": KERNELBENCH_URL,
+    "rli": RLI_URL,
     "priors": SNAPSHOT_URL,
     "slopalytics": SLOPALYTICS_URL,
 }
@@ -290,8 +299,22 @@ def plain_name(label):
 
 def extra_benchmarks(snapshot, rows, aa_cols, minimum=3):
     """Published benchmark results from the mypriors snapshot, joined to AA rows by the AA
-    model page each variant came from. mypriors' estimates are never read."""
-    slug_of = {v["id"]: aa_slug(v.get("sourceModel")) for v in snapshot["variants"]}
+    model page each variant came from, falling back to exact modelId/name + effort resolution
+    when mypriors uses an effort label (e.g. @max or @default) that AA spells differently.
+    mypriors' estimates are never read."""
+    rows_list = list(rows.values())
+    row_rank = {r["slug"]: i for i, r in enumerate(rows_list)}
+    aa_by_model, aa_by_family = {}, {}
+    for r in rows_list:
+        aa_by_model.setdefault(r["model"], []).append(r)
+        aa_by_family.setdefault(plain_name_id(r["family"]), r["model"])
+
+    slug_of, exact_vid = {}, set()
+    for v in snapshot["variants"]:
+        slug = aa_slug(v.get("sourceModel"))
+        slug_of[v["id"]] = slug
+        if slug in rows:
+            exact_vid.add(v["id"])
     # A published score sits on `model@effort`, AA's own run of that model and effort on `model@effort~aa-...`, and only the
     # second names an AA page. A variant with no page of its own takes the one its siblings name, when they name one row.
     pages = {}
@@ -301,17 +324,109 @@ def extra_benchmarks(snapshot, rows, aa_cols, minimum=3):
     for vid, slug in list(slug_of.items()):
         if slug not in rows and len(siblings := pages.get(vid.split("~")[0], ())) == 1:
             slug_of[vid] = next(iter(siblings))
+            exact_vid.add(vid)
+
+    # Resolve remaining mypriors modelIds to their primary AA model, then match effort tier cleanly.
+    aa_models_for_mid = {}
+    for v in snapshot["variants"]:
+        slug = slug_of.get(v["id"])
+        if slug in rows:
+            aa_models_for_mid.setdefault(v["modelId"], set()).add(rows[slug]["model"])
+    mid_to_aa = {}
+    for m in snapshot.get("models", ()):
+        mid = m["id"]
+        cands = aa_models_for_mid.get(mid, set())
+        m_plain = plain_name_id(m.get("name") or "")
+        stripped = mid[3:] if mid.startswith("aa-") else mid
+        stripped_plain = plain_name_id(stripped)
+        chosen = None
+        if len(cands) == 1:
+            chosen = next(iter(cands))
+        elif len(cands) > 1:
+            for cm in cands:
+                r0 = aa_by_model[cm][0]
+                if plain_name_id(r0["family"]) == m_plain or plain_name_id(cm) == stripped_plain:
+                    chosen = cm
+                    break
+            if not chosen:
+                chosen = min(cands, key=lambda cm: (
+                    bool(aa_by_model[cm][0].get("retired")),
+                    "preview" in cm or bool(re.search(r"-\d{4}$", cm)),
+                    row_rank[aa_by_model[cm][0]["slug"]],
+                ))
+        elif m_plain in aa_by_family:
+            chosen = aa_by_family[m_plain]
+        elif stripped in aa_by_model:
+            chosen = stripped
+        else:
+            for cm in aa_by_model:
+                if plain_name_id(cm) == stripped_plain:
+                    chosen = cm
+                    break
+        if chosen:
+            mid_to_aa[mid] = chosen
+
+    tier_rank = {"non-reasoning": 0, "none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}
+    for v in snapshot["variants"]:
+        vid = v["id"]
+        if slug_of.get(vid) in rows:
+            continue
+        aa_m = mid_to_aa.get(v["modelId"])
+        if not aa_m:
+            continue
+        aa_rs = aa_by_model[aa_m]
+        eff = (v.get("effort") or "").lower()
+        want = "non-reasoning" if eff == "none" else eff
+        hit = next((r["slug"] for r in aa_rs if (r.get("tier") or "").lower() == want), None)
+        if hit:
+            slug_of[vid] = hit
+            exact_vid.add(vid)
+            continue
+        if len(aa_rs) == 1:
+            r0 = aa_rs[0]
+            r0_tier = (r0.get("tier") or "").lower()
+            if want == "non-reasoning":
+                if not r0.get("reasoning") or r0_tier == "non-reasoning":
+                    hit = r0["slug"]
+            elif eff in ("max", "xhigh", "high", "default", ""):
+                hit = r0["slug"]
+            elif r0_tier == "" and not r0.get("reasoning") and eff in ("medium", "low"):
+                hit = r0["slug"]
+        else:
+            top_r = aa_rs[0]
+            top_tier = (top_r.get("tier") or "").lower()
+            top_rank = tier_rank.get(top_tier, 4)
+            eff_rank = tier_rank.get(want, -1)
+            if eff in ("default", ""):
+                hit = top_r["slug"]
+            elif eff_rank >= top_rank and eff_rank >= 4:
+                hit = top_r["slug"]
+            elif eff in ("xhigh", "high"):
+                # Nearest reasoning tier within 1 step (e.g. xhigh -> max when AA has max & high; high -> xhigh when AA has max & xhigh)
+                near = [r for r in aa_rs if r.get("reasoning") and abs(tier_rank.get((r.get("tier") or "").lower(), 4) - eff_rank) <= 1]
+                if near:
+                    hit = near[0]["slug"]
+        if hit:
+            slug_of[vid] = hit
+
     benchmarks = {b["id"]: b for b in snapshot["benchmarks"]  # ECI is in epoch.js, ARC-AGI-3 in boards.js
                   if not b.get("proxy") and b["id"] not in ("epoch-eci", "arc-agi-3")}
-    best, unstated = {}, set()
+    best, best_exact, unstated = {}, {}, set()
     for o in snapshot["observations"]:
         bench, slug = benchmarks.get(o["benchmarkId"]), slug_of.get(o["variantId"])
         if not bench or slug not in rows:
             continue
-        got = best.setdefault(bench["id"], {})
+        bid = bench["id"]
+        got = best.setdefault(bid, {})
+        got_ex = best_exact.setdefault(bid, set())
+        is_ex = o["variantId"] in exact_vid
+        if slug in got_ex and not is_ex:
+            continue  # never let a fallback effort overwrite an exact-tier observation
         sign = 1 if bench["higherIsBetter"] else -1  # like mypriors: the best harness is the value
-        if slug not in got or sign * o["value"] > sign * got[slug]["value"]:
+        if slug not in got or (is_ex and slug not in got_ex) or sign * o["value"] > sign * got[slug]["value"]:
             got[slug] = o
+            if is_ex:
+                got_ex.add(slug)
     columns, values = [], {}
     held = {}  # plain name -> the numbers already shown under it
     for col in aa_cols:
@@ -662,7 +777,10 @@ def match_efforts(results, rows):
         every.setdefault(name, []).append(r["slug"])
     out, missed = {}, set()
     for model, effort, scores in results:
-        name, tier = plain_name_id(model), effort.lower().strip("\u2014 ")
+        clean_m = re.sub(r"(?i)^anthropic\s+", "Claude ", model).strip()
+        if re.match(r"(?i)^(opus|sonnet|haiku|fable)\b", clean_m):
+            clean_m = "Claude " + clean_m
+        name, tier = plain_name_id(clean_m), effort.lower().strip("\u2014 ")
         slug = exact.get((name, "non-reasoning" if tier == "none" else tier))
         if not slug and not tier and len(every.get(name, ())) == 1:
             slug = every[name][0]
@@ -673,35 +791,191 @@ def match_efforts(results, rows):
     return out, missed
 
 
-def first_table(page):
-    """The rows of a page's first table, each as {heading: text}."""
-    table = [[" ".join(html.unescape(re.sub(r"<[^>]+>", " ", cell)).split())
-              for cell in re.findall(r"<t[hd][\s>].*?</t[hd]>", row, re.S)]
-             for row in re.findall(r"<tr[\s>].*?</tr>", re.search(r"<table[\s>].*?</table>", page, re.S)[0], re.S)]
-    return [dict(zip(table[0], row)) for row in table[1:]]
-
-
-def osworld_results(table, models):
-    """Each model's best OSWorld 2 completion and best partial credit at the headline 500-step budget,
-    by Epoch model id: most of the board's models are retired from AA, and Epoch still lists them."""
-    ids = {plain_name_id(m["n"]): m["id"] for m in models}
-    out, missed = {}, set()
-    for row in table:
-        mine = out.setdefault(ids[plain_name_id(row["Model"])], {}) if plain_name_id(row["Model"]) in ids else None
-        if mine is None:
-            missed.add(row["Model"])
+def osworld_json_results(payload, rows, models):
+    """Official OSWorld 2.0/2.1 results from osworld-v2.xlang.ai (both Epoch model ids and AA slugs)."""
+    ep_ids = {plain_name_id(m["n"]): m["id"] for m in models}
+    aa_by_fam = {}
+    for r in rows:
+        aa_by_fam.setdefault(plain_name_id(r["family"]), []).append(r)
+    tier_rank = {"non-reasoning": 0, "none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}
+    ep_out, aa_out, missed = {}, {}, set()
+    for row in payload.get("results", ()):
+        if row.get("stepBudget") not in (500, None):
             continue
-        for key, heading in (("p:board-osworld-2", "Binary"), ("p:board-osworld-2-partial", "Partial")):
-            share = rounded(float(row[heading].rstrip("% ")) / 100)
-            mine[key] = max(share, mine.get(key, 0))
+        raw_name = (row.get("model") or "").strip()
+        if " w/ " in raw_name:  # third-party multi-agent wrapper around a base model
+            continue
+        norm = plain_name_id(re.sub(r"(?i)^kimi\s+(\d)", r"Kimi K\1", raw_name))
+        ep_id = ep_ids.get(norm)
+        aa_rs = aa_by_fam.get(norm)
+        if not ep_id and not aa_rs:
+            missed.add(raw_name)
+            continue
+        b_val, p_val = row.get("binaryAccuracy"), row.get("partialCredit") or row.get("partialScore") or row.get("partialAccuracy")
+        if ep_id:
+            mine = ep_out.setdefault(ep_id, {})
+            if isinstance(b_val, (int, float)) and row.get("datasetScope") in ("full", None):
+                mine["p:board-osworld-2"] = max(rounded(b_val / 100), mine.get("p:board-osworld-2", 0))
+            if isinstance(p_val, (int, float)):
+                mine["p:board-osworld-2-partial"] = max(rounded(p_val / 100), mine.get("p:board-osworld-2-partial", 0))
+        if aa_rs:
+            eff = (row.get("reasoning") or "").lower()
+            want = "non-reasoning" if eff == "none" else eff
+            slug = next((r["slug"] for r in aa_rs if (r.get("tier") or "").lower() == want), None)
+            if not slug and (eff in ("max", "xhigh", "high", "adaptive", "enabled", "thinking", "") or tier_rank.get(want, -1) >= 4):
+                slug = aa_rs[0]["slug"]
+            if slug:
+                mine = aa_out.setdefault(slug, {})
+                if isinstance(b_val, (int, float)) and row.get("datasetScope") in ("full", None):
+                    mine["p:board-osworld-2"] = max(rounded(b_val / 100), mine.get("p:board-osworld-2", 0))
+                if isinstance(p_val, (int, float)):
+                    mine["p:board-osworld-2-partial"] = max(rounded(p_val / 100), mine.get("p:board-osworld-2-partial", 0))
+    return ep_out, aa_out, missed
+
+
+def posttrainbench_results(js_text, rows):
+    """PostTrainBench v1.2 aggregated scores from posttrainbench.com/scores-v1.2.js."""
+    m = re.search(r'"aggregatedScores"\s*:\s*(\{.*?\})\s*,\s*"stdData"', js_text, re.S)
+    if not m:
+        m = re.search(r'aggregatedScores\s*:\s*(\{.*?\})\s*,\s*stdData', js_text, re.S)
+    if not m:
+        return {}, set()
+    agg = json.loads(re.sub(r'(\{|,)\s*([a-zA-Z0-9_.-]+)\s*:', r'\1"\2":', m.group(1)))
+    aa_by_fam, aa_by_model = {}, {}
+    for r in rows:
+        aa_by_fam.setdefault(plain_name_id(r["family"]), []).append(r)
+        aa_by_model.setdefault(r["model"], []).append(r)
+    out, missed = {}, set()
+    for raw_k, entry in agg.items():
+        avg = entry.get("avg") if isinstance(entry, dict) else None
+        if not isinstance(avg, (int, float)):
+            continue
+        k = raw_k.lower()
+        eff = ""
+        for t in ("xhigh", "max", "high", "medium", "low"):
+            if k.endswith("-" + t):
+                eff, k = t, k[: -(len(t) + 1)]
+                break
+        if re.match(r"^(opus|sonnet|haiku|fable)-", k):
+            k = "claude-" + k
+        norm = plain_name_id(k)
+        aa_rs = aa_by_fam.get(norm) or aa_by_model.get(k.replace(".", "-"))
+        if not aa_rs:
+            missed.add(raw_k)
+            continue
+        slug = next((r["slug"] for r in aa_rs if eff and (r.get("tier") or "").lower() == eff), aa_rs[0]["slug"])
+        val = rounded(avg / 100)
+        if val > out.get(slug, {}).get("p:board-posttrainbench-v1-2", -1):
+            out[slug] = {"p:board-posttrainbench-v1-2": val}
+    return out, missed
+
+
+def kernelbench_results(page, rows):
+    """KernelBench CUDA normalized roofline/speed score directly from kernelbench.com."""
+    payload = page_data(page)
+    m = re.search(r'"bench":"cuda".*?"rows":(\[.*?\])\s*\}', payload)
+    if not m:
+        return {}, set()
+    arr = json.loads(m.group(1))
+    best_prob = {}
+    for r in arr:
+        for c in r.get("chips") or ():
+            if isinstance(c.get("score"), (int, float)):
+                best_prob[c["short"]] = max(c["score"], best_prob.get(c["short"], 0))
+    if not best_prob:
+        return {}, set()
+    aa_by_fam, aa_by_model = {}, {}
+    for r in rows:
+        aa_by_fam.setdefault(plain_name_id(r["family"]), []).append(r)
+        aa_by_model.setdefault(r["model"], []).append(r)
+    aliases = {
+        "gemini4neonxhigh": ("gemini-4-neon", "xhigh"),
+        "gemini4carbonhigh": ("gemini-4-carbon", "high"),
+        "deepseekflash": ("deepseek-v4-1-flash", ""),
+        "globalamazonergo10": ("amazon-ergo", ""),
+        "gpt6astrapro": ("gpt-6-astra", "xhigh"),
+        "kinetic0715": ("kimi-k3", ""),
+    }
+    out, missed = {}, set()
+    for r in arr:
+        chips = r.get("chips") or ()
+        shares = [(c["score"] / best_prob[c["short"]]) if isinstance(c.get("score"), (int, float)) else 0.0 for c in chips]
+        if not shares:
+            continue
+        score = rounded(sum(shares) / len(shares))
+        raw_slug = (r.get("slug") or "").lower()
+        eff = (r.get("effort") or "").lower()
+        norm_s = plain_name_id(raw_slug)
+        if norm_s in aliases:
+            aa_m, eff_override = aliases[norm_s]
+            aa_rs = aa_by_model.get(aa_m)
+            eff = eff_override or eff
+        else:
+            norm_n = plain_name_id(re.sub(r"(?i)^(opus|sonnet|haiku|fable)\b", r"Claude \1", r.get("name") or ""))
+            aa_rs = aa_by_fam.get(norm_n) or aa_by_model.get(raw_slug.replace(".", "-"))
+        if not aa_rs:
+            missed.add(r.get("name") or raw_slug)
+            continue
+        slug = next((row["slug"] for row in aa_rs if eff and (row.get("tier") or "").lower() == eff), aa_rs[0]["slug"])
+        if score > out.get(slug, {}).get("p:board-kernelbench-cuda", -1):
+            out[slug] = {"p:board-kernelbench-cuda": score}
+    return out, missed
+
+
+def rli_results(page, rows):
+    """Remote Labor Index automation rates from Scale SEAL (labs.scale.com/leaderboard/rli)."""
+    payload = page_data(page)
+    aa_by_fam = {}
+    for r in rows:
+        aa_by_fam.setdefault(plain_name_id(r["family"]), []).append(r)
+    out, missed = {}, set()
+    for m in re.finditer(r'\{"model":"([^"]+)","version":"[^"]*","rank":\d+,"score":([0-9.]+)', payload):
+        raw_name, score = m.group(1).strip(), float(m.group(2))
+        clean = re.sub(r"\s*\([^)]*\)\s*", " ", raw_name).strip()
+        eff = ""
+        for t in ("xhigh", "max", "high", "medium", "low"):
+            if re.search(rf"(?i)\b{t}$", clean):
+                eff = t
+                clean = re.sub(rf"(?i)\s+{t}$", "", clean).strip()
+                break
+        aa_rs = aa_by_fam.get(plain_name_id(clean))
+        if not aa_rs:
+            missed.add(raw_name)
+            continue
+        slug = next((r["slug"] for r in aa_rs if eff and (r.get("tier") or "").lower() == eff), aa_rs[0]["slug"])
+        val = rounded(score / 100)
+        if val > out.get(slug, {}).get("p:board-rli", -1):
+            out[slug] = {"p:board-rli": val}
     return out, missed
 
 
 def update_boards():
-    """ARC-AGI-3 per AA row, from ARC Prize, and OSWorld 2 per Epoch model, from its official board."""
+    """Official first-party boards (ARC-AGI-3, OSWorld 2, PostTrainBench v1.2, KernelBench CUDA,
+    Remote Labor Index) plus verified lab-reported overrides from extra-scores.json."""
     rows, models = load_js(OUT)["rows"], load_js(EPOCH_OUT)["models"]
+    priors_rows = load_js(PRIORS_OUT).get("rows", {})
+    row_slugs = {r["slug"] for r in rows}
     arc, arc_missed = match_efforts(arc_results(download(ARC_URL).decode("utf-8")), rows)
-    osworld, osworld_missed = osworld_results(first_table(download(OSWORLD_URL).decode("utf-8")), models)
+    osw_ep, osw_aa, osw_missed = osworld_json_results(json.loads(download(OSWORLD_JSON_URL)), rows, models)
+    ptb, ptb_missed = posttrainbench_results(download(POSTTRAINBENCH_URL).decode("utf-8"), rows)
+    kb, kb_missed = kernelbench_results(download(KERNELBENCH_URL).decode("utf-8"), rows)
+    rli, rli_missed = rli_results(download(RLI_URL).decode("utf-8"), rows)
+
+    merged_rows = {}
+    for source_map in (arc, osw_aa, ptb, kb, rli):
+        for slug, vals in source_map.items():
+            merged_rows.setdefault(slug, {}).update(vals)
+
+    # Verified lab-reported scores from extra-scores.json (never overwrite an official leaderboard score)
+    if EXTRA_SCORES_FILE.exists():
+        for entry in json.loads(EXTRA_SCORES_FILE.read_text("utf-8")).get("scores", ()):
+            slug, col, val = entry["slug"], entry["col"], entry["val"]
+            if slug not in row_slugs:
+                continue
+            if col in merged_rows.get(slug, {}) or col in priors_rows.get(slug, {}):
+                continue
+            merged_rows.setdefault(slug, {})[col] = rounded(val)
+
     cols = [{"k": key, "g": group, "l": label, "f": fmt, "low": fmt == "$", "url": url, "sub": sub, **more}
             for key, group, label, fmt, url, sub, more in (
                 ("p:board-arc-agi-3", "Reasoning", "ARC-AGI-3", "%", ARC_URL, False, {}),
@@ -709,22 +983,30 @@ def update_boards():
                 ("p:board-arc-agi-3-adapter", "Reasoning", "ARC-AGI-3 provider adapter", "%", ARC_URL, True, {}),
                 ("p:board-arc-agi-3-adapter.$", "Reasoning", "ARC-AGI-3 provider adapter: run cost", "$", ARC_URL, True, {}),
                 ("p:board-osworld-2", "Agentic", "OSWorld 2", "%", OSWORLD_URL, False, {"epoch": True}),
-                ("p:board-osworld-2-partial", "Agentic", "OSWorld 2 partial credit", "%", OSWORLD_URL, True, {"epoch": True}),
+                ("p:board-osworld-2-partial", "Agentic", "OSWorld 2.1 (partial credit)", "%", OSWORLD_URL, False, {}),
+                ("p:board-posttrainbench-v1-2", "Agentic", "PostTrainBench v1.2", "%", "https://posttrainbench.com/?version=v1.2", False, {}),
+                ("p:board-kernelbench-cuda", "Coding", "KernelBench CUDA", "%", "https://kernelbench.com/#cuda", False, {}),
+                ("p:board-rli", "Professional", "Remote Labor Index", "%", RLI_URL, False, {}),
             )]
-    fresh = {"cols": cols, "rows": dict(sorted(arc.items())), "epoch": dict(sorted(osworld.items()))}
+    fresh = {"cols": cols, "rows": dict(sorted(merged_rows.items())), "epoch": dict(sorted(osw_ep.items()))}
     old = load_js(BOARDS_OUT)
-    for part, key, least in (("rows", "p:board-arc-agi-3", 15), ("epoch", "p:board-osworld-2", 6)):
+    for part, key, least in (("rows", "p:board-arc-agi-3", 15), ("epoch", "p:board-osworld-2", 6),
+                             ("rows", "p:board-posttrainbench-v1-2", 12), ("rows", "p:board-kernelbench-cuda", 10),
+                             ("rows", "p:board-rli", 10)):
         count, before = (sum(key in v for v in d.get(part, {}).values()) for d in (fresh, old))
         if count < max(least, before * 0.7):
             raise ValueError(f"only {count} {key} scores (previously {before})")
-    for name, missed in (("ARC-AGI-3", arc_missed), ("OSWorld 2", osworld_missed)):
-        print(f"{name}: {len(missed)} results match no model here: {', '.join(sorted(missed))}")
+    for name, missed in (("ARC-AGI-3", arc_missed), ("OSWorld 2", osw_missed),
+                         ("PostTrainBench v1.2", ptb_missed), ("KernelBench CUDA", kb_missed),
+                         ("Remote Labor Index", rli_missed)):
+        if missed:
+            print(f"{name}: {len(missed)} results match no model here: {', '.join(sorted(missed))}")
     if {k: v for k, v in old.items() if k != "date"} == fresh:
         print("boards unchanged")
         return
     body = json.dumps({"date": f"{datetime.now(timezone.utc):%Y-%m-%d}", **fresh}, ensure_ascii=False, separators=(",", ":"))
     BOARDS_OUT.write_text(f"const BOARDS = {body};\n", encoding="utf-8", newline="\n")
-    print(f"wrote ARC-AGI-3 for {len(arc)} AA rows, OSWorld 2 for {len(osworld)} models")
+    print(f"wrote boards: {len(arc)} ARC-AGI-3, {len(osw_ep)} OSWorld 2 ep / {len(osw_aa)} AA, {len(ptb)} PostTrainBench v1.2, {len(kb)} KernelBench CUDA, {len(rli)} RLI")
 
 
 def update_aa():

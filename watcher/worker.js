@@ -15,6 +15,10 @@ const WATCH = {
   epoch: 'https://epoch.ai/data/eci_scores.csv',
   epoch_cyber: 'https://epoch.ai/data/cyber/eci_scores.csv',
   arc: 'https://arcprize.org/leaderboard',
+  osworld: 'https://osworld-v2.xlang.ai/static/data/leaderboard/official-results.json',
+  posttrainbench: 'https://posttrainbench.com/scores-v1.2.js',
+  kernelbench: 'https://kernelbench.com/',
+  rli: 'https://labs.scale.com/leaderboard/rli',
   priors: 'https://raw.githubusercontent.com/adamholter/priors/data-live/data/snapshots/latest.json.gz',
   slopalytics: 'https://slopalytics.com/data/t3-usage.json',
 };
