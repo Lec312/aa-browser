@@ -17,11 +17,15 @@ const setData = (el, k, v) => { if (el.dataset[k] !== v) el.dataset[k] = v; };
 const setVar = (el, k, v) => { v = String(v); if (el.style.getPropertyValue(k) !== v) el.style.setProperty(k, v); };
 const setOn = (el, name, on) => { on = !!on; if (el.classList.contains(name) !== on) el.classList.toggle(name, on); };
 
-// Every metric. Subscription ones are worked out here because they follow the plans you pick.
+// Every metric. Subscription and Local ones are worked out here because they follow the plans and hardware you pick.
 const SUBSCRIPTION = [
   ['sub_cost', '$', true, 'Sub $/task'], ['sub_x', 'x', false, 'API value per $'], ['sub_tasks', 'i', false, 'Plan tasks/month'],
   ['sub_fee', '$', true, 'Plan $/month'], ['sub_run', '$', true, 'Sub index run cost'],
 ].map(([k, f, low, l]) => ({ k, f, low, l, g: 'Subscription', free: k === 'sub_cost' || k === 'sub_run' }));
+const LOCAL_COLS = [
+  ['local_cost', '$', true, 'Local $/task'], ['local_price', '$', true, 'Local $/M'],
+  ['local_tps', 'i', false, 'Local tok/s'], ['local_q', 't', false, 'Local precision'],
+].map(([k, f, low, l]) => ({ k, f, low, l, g: 'Local', free: k === 'local_cost' || k === 'local_price' }));
 // Epoch AI's figures, one score per model: the index (ECI), its domain versions, training compute, and the
 // benchmark results the index is fitted to. `scale: 'eci'` marks scores on one scale, which stays linear.
 const eci = (k, l, more) => ({ k, l, f: 'n', g: 'ECI', scale: 'eci', url: 'https://epoch.ai/eci', ...more });
@@ -35,7 +39,7 @@ const EPOCH_COLS = !epoch.models.length ? [] : [
 ].map(c => ({ ...c, epoch: true }));
 const COL = new Map([
   { k: 'creator', g: 'Overview', l: 'Creator', f: 't' }, { k: 'plan', g: 'Subscription', l: 'Plan', f: 't' },
-  ...DATA.cols, ...SUBSCRIPTION, ...extra.cols, ...boards.cols, ...EPOCH_COLS,
+  ...DATA.cols, ...SUBSCRIPTION, ...LOCAL_COLS, ...extra.cols, ...boards.cols, ...EPOCH_COLS,
 ].map(c => [c.k, { ...c }]));
 // A benchmark's own run cost is in API dollars. Its price on a plan is the same run at the model's share of the API price,
 // so each has a twin (`k.$s`) worked out with the plans; the twin is what is charted when Subscription is the cost chosen.
@@ -81,7 +85,7 @@ const poolOf = (...keys) => onEpoch(...keys) ? ecis : rows;
 // ---- benchmark categories and families ----
 // Every other group is a benchmark category. Versions of one benchmark share a family, and a whole
 // family is filed under the category most of it is in, so all of it is found in one place.
-const BASIC = ['Subscription', 'Overview', 'ECI', 'Price & latency'];
+const BASIC = ['Subscription', 'Local', 'Overview', 'ECI', 'Price & latency'];
 // A benchmark is filed by its topic, not by the site or the index it came from, and a category is a whole kind of work:
 // coding is one category whether the benchmark has the model work in a terminal, a repository, a contest or a web page.
 const CATEGORIES = ['Indexes', 'Coding', 'Agents', 'Math', 'Science', 'Reasoning', 'Knowledge', 'Long context', 'Professional work',
@@ -374,12 +378,127 @@ const SELLERS = [  // [name pattern, seller, page, owner]
   [/^DeepRelay\b/, 'DeepRelay', '', null],
 ];
 const sellerOf = plan => SELLERS.find(([pattern]) => pattern.test(plan));
+
+// ---- local hardware pricing (Filters → Local) ----
+// Presets store [id, label, vram GB, memory BW GB/s, marginal active decode wall W, unified memory].
+// Marginal decode wall W is (typical sub-TDP active GPU draw - idle) / ~0.90 PSU efficiency, never raw TDP.
+const GPU_PRESETS = [
+  ['rtx5090',     'RTX 5090 (32 GB)',              32, 1792, 475, false],
+  ['rtx5090_400', 'RTX 5090 · 400W cap (32 GB)',   32, 1792, 385, false],
+  ['rtx5080',     'RTX 5080 (16 GB)',              16,  960, 280, false],
+  ['rtx5070ti',   'RTX 5070 Ti (16 GB)',           16,  896, 240, false],
+  ['rtx4090',     'RTX 4090 (24 GB)',              24, 1008, 340, false],
+  ['rtx4080',     'RTX 4080 / Super (16 GB)',      16,  736, 250, false],
+  ['rtx3090',     'RTX 3090 / Ti (24 GB)',         24,  936, 310, false],
+  ['rtx3060',     'RTX 3060 (12 GB)',              12,  360, 145, false],
+  ['pro6000',     'RTX PRO 6000 (96 GB)',          96, 1792, 460, false],
+  ['a6000',       'RTX A6000 / 6000 Ada (48 GB)',  48,  960, 260, false],
+  ['rx7900xtx',   'RX 7900 XTX (24 GB)',           24,  960, 300, false],
+  ['m4max128',    'Mac M4 Max (128 GB)',          108,  546,  75, true],
+  ['m4max64',     'Mac M4 Max (64 GB)',            52,  546,  70, true],
+  ['m3ultra256',  'Mac M3 Ultra (256 GB)',        220,  800, 130, true],
+  ['m3ultra512',  'Mac M3 Ultra (512 GB)',        460,  800, 140, true],
+  ['m2ultra192',  'Mac M2 Ultra (192 GB)',        160,  800, 120, true],
+  ['strix128',    'Ryzen AI Max+ 395 (128 GB)',    96,  256,  95, true],
+  ['custom',      'Custom rig',                    24, 1000, 350, false],
+];
+const GPU_BY_ID = new Map(GPU_PRESETS.map(p => [p[0], p]));
+const LOCAL_DEFAULT = { on: false, preset: 'rtx5090', name: 'RTX 5090 (32 GB)', count: 1, vram: 32, bw: 1792, watts: 475, cents: 15, prec: 'auto', spec: 1, ram: 0, ram_bw: 80, fitOnly: false };
+const LOCAL_PROMPT = 'Estimate my local LLM rig for BenchHub and reply with ONLY a single-line JSON object (no other text): {"name":"<rig label>","vram":<total GPU VRAM GB>,"bw":<effective memory bandwidth GB/s>,"watts":<marginal active decode wall watts above idle, factoring in power cap/undervolt>,"kwh":<electricity $/kWh>,"spec":<1.0 for plain decode, or ~1.5-1.7 if I use MTP/DSpark/DFlash>,"ram":<system RAM GB for CPU offload, or 0>,"ram_bw":<system RAM GB/s, e.g. 80>}. Ask me briefly first if you do not know my GPU, power cap, backend, or electricity rate.';
+const QUANTS = [['FP16', 16], ['Q8', 8.5], ['Q6', 6.5], ['Q4', 4.8]];
+let L = { ...LOCAL_DEFAULT, ...(store.get('aa-local') || {}) };
+const saveLocal = () => store.set('aa-local', L);
+function applyPreset(id, count = L.count) {
+  const p = GPU_BY_ID.get(id) ?? GPU_BY_ID.get('custom');
+  L.preset = p[0];
+  L.count = p[5] ? 1 : Math.max(1, +count || 1);
+  if (p[0] !== 'custom') {
+    const scaleBw = L.count === 1 ? 1 : L.count === 2 ? 1.75 : 3.1;
+    L.name = (L.count > 1 ? `${L.count}× ` : '') + p[1];
+    L.vram = Math.round(p[2] * L.count);
+    L.bw = Math.round(p[3] * scaleBw);
+    L.watts = Math.round(p[4] * L.count);
+  }
+}
+function parseLocalPaste(raw) {
+  const text = raw.trim();
+  if (!text) return false;
+  const jm = text.match(/\{[\s\S]*\}/);
+  if (jm) {
+    try {
+      const o = JSON.parse(jm[0]);
+      if (o.name) L.name = String(o.name).slice(0, 60);
+      if (Number.isFinite(+o.vram) && +o.vram > 0) L.vram = +o.vram;
+      if (Number.isFinite(+o.bw) && +o.bw > 0) L.bw = +o.bw;
+      if (Number.isFinite(+o.watts) && +o.watts >= 0) L.watts = +o.watts;
+      if (Number.isFinite(+o.kwh) && +o.kwh >= 0) L.cents = +o.kwh <= 2 ? +(+o.kwh * 100).toFixed(2) : +o.kwh;
+      else if (Number.isFinite(+o.cents) && +o.cents >= 0) L.cents = +o.cents;
+      if (Number.isFinite(+(o.spec ?? o.eff)) && +(o.spec ?? o.eff) > 0) L.spec = +(o.spec ?? o.eff);
+      if (Number.isFinite(+o.ram) && +o.ram >= 0) L.ram = +o.ram;
+      if (Number.isFinite(+o.ram_bw) && +o.ram_bw > 0) L.ram_bw = +o.ram_bw;
+      L.preset = 'custom'; L.count = 1; L.on = true;
+      return true;
+    } catch {}
+  }
+  // Shorthand like "5090, 400W, 15c" or "2x 4090 18c"
+  const low = text.toLowerCase();
+  const cnt = +(low.match(/\b([124])\s*[x×]\b/)?.[1] || low.match(/\b[x×]\s*([124])\b/)?.[1] || 1);
+  const match = GPU_PRESETS.find(([id, lbl]) => id !== 'custom' && (low.includes(id.replace('_', ' ')) || low.includes(lbl.toLowerCase().split(' (')[0].replace(/^rtx |^mac |^rx /, ''))));
+  if (match) applyPreset(match[0], cnt);
+  const wm = low.match(/(\d+(?:\.\d+)?)\s*w\b/);
+  const cm = low.match(/(\d+(?:\.\d+)?)\s*(?:c|¢|cents?)\b/) || low.match(/\$\s*(0?\.\d+)/);
+  if (wm) { L.watts = +wm[1]; if (!match) L.preset = 'custom'; }
+  if (cm) L.cents = cm[0].startsWith('$') ? +(+cm[1] * 100).toFixed(2) : +cm[1];
+  if (match || wm || cm) { L.on = true; return true; }
+  return false;
+}
+function estimateLocal(r) {
+  if (!r.open || !(r.params > 0)) return null;
+  const params = r.params, isMoe = r.active > 0 && r.active < params, active = isMoe ? r.active : params;
+  const vram = Math.max(1, +L.vram || 24), bwEff = Math.max(10, +L.bw || 1000) * 0.75;
+  const usable = Math.max(1, vram - Math.min(2, vram * 0.12) - 1.5);  // OS/CUDA + KV buffer
+  const list = L.prec === 'lossless' ? QUANTS.slice(0, 2) : L.prec === 'q4' ? QUANTS.slice(3) : QUANTS;
+  let chosen = list.find(([, bpw]) => params * bpw / 8 <= usable), ramFrac = 0;
+  if (!chosen) {
+    if (!(L.ram > 0)) return null;
+    const fallback = list[list.length - 1], wGb = params * fallback[1] / 8;
+    if (wGb > usable + +L.ram) return null;
+    chosen = fallback;
+    ramFrac = Math.max(0, 1 - usable / wGb);
+  }
+  const [q, bpw] = chosen, wGb = params * bpw / 8, activeGb = active * bpw / 8;
+  const kvRead = 0.08 * Math.sqrt(params);  // average mid-context KV read per token
+  const tVram = (activeGb * (1 - ramFrac) + kvRead) / bwEff;
+  const tRam = ramFrac > 0 ? (activeGb * ramFrac) / Math.max(10, +L.ram_bw || 80) : 0;
+  const tOvh = isMoe ? 0.0022 : 0.0015;  // kernel launch / MoE router latency floor
+  const tBase = tVram + tRam + tOvh;
+  const tps = Math.max(0.5, (+L.spec || 1) / tBase);
+  const busy = Math.min(1, (tVram / tBase) * 0.95 + 0.15);
+  const watts = Math.max(0, (+L.watts || 0) * busy);
+  const kwh = Math.max(0, (+L.cents || 0) / 100);
+  const priceOut = (watts * kwh) / (3.6 * tps);  // $/M output tokens
+  const cost = r.out_tokens > 0 ? priceOut * (r.out_tokens / 1e6) : undefined;
+  const offl = ramFrac > 0 ? ` · ${Math.round(ramFrac * 100)}% RAM` : '';
+  const note = `Local · ${q}${offl} · ~${Math.round(tps)} tok/s · ${Math.round(watts)}W @ ${+L.cents}¢/kWh · ${wGb.toFixed(1)} GB`;
+  return { q, tps, watts, priceOut, cost, note };
+}
+const isCostCol = k => k === 'cost' || k === 'run_cost' || k === 'price_out' || k === 'sub_cost' || k === 'sub_run' || k === 'local_cost' || k === 'local_price' || /\.(\$s?)$/.test(k);
+
+let localFitCount = 0;
 function applyPlans() {
   dataVersion++;
   searchText.clear();
   presence.clear();
   cellCache = new WeakMap();
+  localFitCount = 0;
   for (const r of [...rows, ...ecis]) {
+    if (!r._api) {
+      r._api = { cost: r.cost, run_cost: r.run_cost, price_out: r.price_out };
+      for (const [own] of OWN_SUB) if (r[own] !== undefined) r._api[own] = r[own];
+    } else {
+      for (const k of ['cost', 'run_cost', 'price_out']) if (r._api[k] !== undefined) r[k] = r._api[k]; else delete r[k];
+      for (const [own] of OWN_SUB) if (r._api[own] !== undefined) r[own] = r._api[own]; else delete r[own];
+    }
     const p = extra.plans[extra.plan[r.slug]];
     const name = p && (Object.hasOwn(offersOf(p), S.plans[p.lab]) ? S.plans[p.lab] : ownPlan(p, S.tier));
     const [share, fee, note] = name ? offersOf(p)[name] : [1, undefined, p && S.tier && ownPlans(p).length ? NO_PLAN_NEAR(S.tier) : AT_API_RATE];
@@ -388,6 +507,28 @@ function applyPlans() {
     for (const [own, twin] of OWN_SUB) { const v = r[own] * share; if (Number.isFinite(v)) r[twin] = v; else delete r[twin]; }
     if (name) r.plan = name; else delete r.plan;
     r.planNote = note || '';
+    const loc = estimateLocal(r);
+    r.localFit = !!loc;
+    r.localUsed = false;
+    if (loc) {
+      if (rows.includes(r)) localFitCount++;
+      r.local_tps = loc.tps; r.local_price = loc.priceOut; r.local_q = loc.q; r.localNote = loc.note;
+      if (loc.cost !== undefined) r.local_cost = loc.cost; else delete r.local_cost;
+      if (L.on) {
+        r.localUsed = true;
+        r.price_out = loc.priceOut;
+        if (loc.cost !== undefined) {
+          const ratio = r._api.cost > 0 ? loc.cost / r._api.cost : null;
+          r.cost = r.sub_cost = loc.cost;
+          if (ratio != null && Number.isFinite(r._api.run_cost)) r.run_cost = r.sub_run = r._api.run_cost * ratio;
+          for (const [own, twin] of OWN_SUB) if (ratio != null && Number.isFinite(r._api[own])) r[own] = r[twin] = r._api[own] * ratio;
+        }
+        r.plan = 'Local';
+        r.planNote = loc.note;
+      }
+    } else {
+      delete r.local_tps; delete r.local_price; delete r.local_cost; delete r.local_q; delete r.localNote;
+    }
   }
 }
 
@@ -413,10 +554,11 @@ const FMT = {
   t: v => v,
 };
 const isPlan = k => COL.get(k).g === 'Subscription' || COL.get(k).priced;
-function show(r, k) {  // ≈ marks a plan share that is assumed, estimated or early
+function show(r, k) {  // ≈ marks a plan share or local estimate
   if (r[k] === undefined) return '–';
   const c = COL.get(k), text = r[k] === 0 && c.free ? 'free' : FMT[c.f](r[k]);
-  return r.planNote && isPlan(k) && c.f !== 't' ? '≈' + text : text;
+  const approx = c.f !== 't' && ((r.planNote && isPlan(k)) || c.g === 'Local' || (r.localUsed && isCostCol(k)));
+  return approx ? '≈' + text : text;
 }
 const caveat = (r, k) => r[k] === undefined ? '' : isPlan(k) ? r.planNote : r['?']?.includes(k) ? 'The publisher did not state the reasoning effort' : '';
 
@@ -535,6 +677,7 @@ function findMatches(anyModel, pool) {
       && (!S.priced || r.plan !== undefined)
       && (!S.apiOnly || atApiRate(r))
       && (!S.mine || (S.tier ? r.plan !== undefined : !mine.size || mine.has(r.plan)))  // with a tier, the plans picked are the ones at that price
+      && (!L.on || !L.fitOnly || r.localFit)
       && (!S.pinnedOnly || !S.pins.length || S.pins.includes(r.slug))
       && bounds.every(b => within(r[b.k], b));
   });
@@ -1816,6 +1959,7 @@ const RING = '<svg class="ring" width="12" height="12" viewBox="0 0 12 12" aria-
 const hostOf = url => { const t = url.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/$/, ''); return t.length <= 30 ? t : t.split('/')[0]; };
 // the plan a Subscription figure is on, or the API it falls back to: its name and fee, who sells it, and where
 function planBlock(r) {
+  if (r.localUsed) return `<div class="plan"><span>Local</span><span>${esc(L.name)}</span></div><small class="sold">${esc(r.localNote.replace(/^Local · /, ''))}</small>`;
   if (!r.plan) return `<div class="plan api"><span>${RING}Priced at</span><span>API rates</span></div><small class="sold">${esc(r.planNote.startsWith('No plan near') ? r.planNote.replace(/: .*/, '') : 'No plan covers it')}: pay per token at the API list price</small>`;
   const [, by, url, owner] = sellerOf(r.plan) ?? [], lab = extra.plans[extra.plan[r.slug]]?.lab;
   return `<div class="plan"><span>Plan</span><span>${esc(r.plan)}${r.sub_fee ? ` · $${+r.sub_fee.toFixed(2)}/mo` : ''}</span></div>`
@@ -1830,8 +1974,8 @@ function tooltip(event) {
   UX.trace(host, drawing, hit?.r, { number, mark: markOf, tier: r => r.tier && `(${r.tier})` });
   if (!hit) return;
   const r = hit.r, keys = hoverKeys(drawing.x, drawing.y).filter(k => r[k] !== undefined);
-  const notes = new Set(keys.map(k => caveat(r, k)).filter(note => note && !note.endsWith(API_RATES)));  // the plan block already says a model is at the API rate
-  const planned = keys.some(isPlan), rows = planned ? keys.filter((k, i) => i < 2 || k !== 'sub_fee') : keys;  // the plan's block gives its fee
+  const notes = new Set(keys.map(k => caveat(r, k)).filter(note => note && !note.endsWith(API_RATES) && !note.startsWith('Local · ')));  // the plan/local block already says this
+  const planned = keys.some(isPlan) || (r.localUsed && keys.some(isCostCol)), rows = planned ? keys.filter((k, i) => i < 2 || k !== 'sub_fee') : keys;  // the plan's block gives its fee
   // against the dot pinned last (or the one before it, when this is it), what going to this one takes, on the chart's two axes
   const from = host.id === 'plot' && !drawing.bars ? S.pins.findLast(s => s !== r.slug) : null, base = from && drawing.every.find(v => v.slug === from);
   const [vx, vy] = [reader(drawing.x), reader(drawing.y)];
@@ -2083,6 +2227,7 @@ function drawPanel() {
     + [0, 1].map(i => `<input data-range="${esc(k)}" data-side="${i}" placeholder="${i ? 'max' : 'min'}" aria-label="${esc(label(k))} ${i ? 'max' : 'min'}" value="${esc(pair[i] ?? '')}">`).join('')
     + `<button class="b" data-act="rmrange" data-id="${esc(k)}" aria-label="Remove range">×</button>`).join('');
   drawModels();
+  drawLocal();
   for (const el of $('tiers').children) setAttr(el, 'aria-pressed', +el.dataset.id === S.tier);
   $('plans').innerHTML = planMenus().map(lab => {
     const standard = [...new Set(extra.plans.filter(p => p.lab === lab.id).map(p => ownPlan(p, S.tier)).filter(Boolean)
@@ -2090,6 +2235,20 @@ function drawPanel() {
     return `<label>${esc(lab.name)}<select data-plan="${esc(lab.id)}" title="${esc(S.plans[lab.id] || standard.join(', ') || 'None')}"><option value="">${esc(standard.join(', ') || (S.tier && lab.plans.some(([n]) => OWN_PLAN[lab.id]?.test(n)) ? `None near $${S.tier}: API rates` : 'None: no plan of its own'))}</option>${lab.plans.map(([plan, fee]) =>
       `<option value="${esc(plan)}"${S.plans[lab.id] === plan ? ' selected' : ''}>${esc(plan)}${fee == null ? '' : ` · $${fee}/mo`}</option>`).join('')}</select></label>`;
   }).join('');
+}
+function drawLocal() {
+  const sel = $('locpreset');
+  if (sel && !sel.options.length) sel.innerHTML = GPU_PRESETS.map(([id, lbl]) => `<option value="${id}">${esc(lbl)}</option>`).join('');
+  document.querySelectorAll('[data-loc]').forEach(el => {
+    const k = el.dataset.loc;
+    if (el.type === 'checkbox') el.checked = !!L[k];
+    else if (document.activeElement !== el) el.value = L[k] ?? '';
+  });
+  const countEl = document.querySelector('[data-loc="count"]');
+  if (countEl) countEl.disabled = !!GPU_BY_ID.get(L.preset)?.[5];
+  setText($('locbadge'), L.on ? 'ON' : '');
+  const openTotal = rows.filter(r => r.open).length;
+  setText($('locsum'), `${localFitCount} of ${openTotal} open models fit ${L.name} (${L.vram} GB VRAM${L.ram > 0 ? ` + ${L.ram} GB RAM` : ''}, ${L.bw} GB/s, ${L.watts}W @ ${L.cents}¢/kWh${L.spec !== 1 ? `, ${L.spec}× spec` : ''}).`);
 }
 function drawViews(note = '') {
   const names = Object.keys(store.get('aa-views') ?? {});
@@ -2357,6 +2516,12 @@ reset: () => { for (const k of ['q', 'open', 'reasoning', 'retired', 'efforts', 
   share: () => (Promise.resolve().then(() => navigator.clipboard.writeText(location.href)).then(() => drawViews('Link copied.'), () => drawViews('Copy it from the address bar.')), false),
   loadview: el => { S = clean(store.get('aa-views')?.[el.dataset.id]); applyPlans(); },
   rmview: el => { const all = { ...store.get('aa-views') }; delete all[el.dataset.id]; store.set('aa-views', all); drawViews(); return false; },
+  locprompt: () => {
+    Promise.resolve().then(() => navigator.clipboard.writeText(LOCAL_PROMPT))
+      .then(() => UX.toast('Prompt copied — paste it into your LLM, then paste its JSON line below'), () => UX.toast('Could not access clipboard'));
+    return false;
+  },
+  locreset: () => { L = { ...LOCAL_DEFAULT }; saveLocal(); applyPlans(); },
 };
 
 // What an action took away, said with a button to bring it back.
@@ -2427,6 +2592,27 @@ document.addEventListener('input', ({ target: t }) => {
   else if (d.plan !== undefined) {
     if (t.value) S.plans[d.plan] = t.value; else delete S.plans[d.plan];
     applyPlans();
+  } else if (t.id === 'locpaste') {
+    if (!parseLocalPaste(t.value)) return;
+    t.value = '';
+    saveLocal();
+    applyPlans();
+    drawLocal();
+    UX.toast(`Loaded local rig: ${L.name}`);
+  } else if (d.loc) {
+    const k = d.loc;
+    if (k === 'preset') applyPreset(t.value, L.count);
+    else if (k === 'count') applyPreset(L.preset, +t.value);
+    else if (t.type === 'checkbox') L[k] = t.checked;
+    else if (t.type === 'number') {
+      const v = +t.value;
+      if (!Number.isFinite(v)) return;
+      L[k] = v;
+      if (['vram', 'bw'].includes(k)) { L.preset = 'custom'; L.name = `Custom (${L.vram} GB)`; }
+    } else L[k] = t.value;
+    saveLocal();
+    applyPlans();
+    drawLocal();
   } else return;
   render(!['search', 'text'].includes(t.type));  // typing is not a step to go back through
   if (t.closest('#panel')) drawModels();  // the other filters decide which models it lists

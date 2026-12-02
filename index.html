@@ -330,6 +330,14 @@ section[data-tab="models"] { display: flex; flex-direction: column }
 section.scroll { padding: 2px 10px 8px }
 #panel section.scroll label { display: block; padding: 3px 0 }
 #panel section.scroll > small { display: block; padding: 2px 0 4px }
+#locform .row2 { display: flex; gap: 6px; align-items: center }
+#locform .row2 select, #locform .row2 input { min-width: 0; flex: 1 }
+#locform .row2 .narrow { flex: 0 0 68px }
+#locform .unit { color: var(--dim); font-size: 11px; white-space: nowrap }
+#locpaste { width: 100%; box-sizing: border-box; margin: 6px 0 4px; font-size: 11px }
+#locadv { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 6px }
+#locadv summary { cursor: pointer; font-size: 11.5px; color: var(--dim); user-select: none; margin-bottom: 4px }
+#locsum { display: block; margin-top: 6px; color: var(--dim); font-size: 11px; line-height: 1.4 }
 .form { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 10px; padding: 2px 0 8px }
 #modelfind { flex: none; margin: 0 8px; padding: 5px 9px; font-size: 13px }
 #bulk { flex: none; display: flex; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line) }
@@ -579,6 +587,7 @@ section.scroll { padding: 2px 10px 8px }
     <button class="b" data-act="ptab" data-id="models" aria-pressed="true">Models <small id="modelsum"></small></button>
     <button class="b" data-act="ptab" data-id="narrow" aria-pressed="false">More filters</button>
     <button class="b" data-act="ptab" data-id="plans" aria-pressed="false">Sub plans</button>
+    <button class="b" data-act="ptab" data-id="local" aria-pressed="false">Local <small id="locbadge"></small></button>
   </nav>
   <section data-tab="models">
     <input id="modelfind" type="search" placeholder="Find a model or lab  (Enter: only those)" aria-label="Find a model or lab">
@@ -604,6 +613,28 @@ section.scroll { padding: 2px 10px 8px }
     <label><input type="checkbox" data-s="mine"> Only models on the plans picked here</label>
     <div id="plans"></div>
     <small>Sub figures assume you use the whole monthly allowance, so they are the lowest you could pay. ≈ marks a share that is assumed, estimated or early.</small>
+  </section>
+  <section data-tab="local" id="locform" class="scroll" hidden>
+    <label><input type="checkbox" data-loc="on"> Price open models on my hardware</label>
+    <div class="form">
+      <span>Rig</span><span class="row2"><select id="locpreset" data-loc="preset" aria-label="GPU preset"></select><select data-loc="count" class="narrow" aria-label="GPU count"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></span>
+      <span>Power</span><span class="row2"><input type="number" step="0.5" min="0" data-loc="cents" aria-label="Cents per kWh"><span class="unit">¢/kWh</span><input type="number" step="10" min="0" data-loc="watts" aria-label="Marginal decode watts"><span class="unit">W</span></span>
+      <span>Precision</span><select data-loc="prec" aria-label="Precision"><option value="auto">Auto best-fit (FP16 → Q8 → Q6 → Q4)</option><option value="lossless">Lossless only (FP16 / Q8)</option><option value="q4">Force Q4</option></select>
+    </div>
+    <label><input type="checkbox" data-loc="fitOnly"> Only show models that fit my hardware</label>
+    <p><button class="b boxed" data-act="locprompt" title="Copy a prompt for your LLM so it can estimate your rig and output a one-line JSON profile">Ask your LLM</button> <button class="b boxed" data-act="locreset">Reset rig</button></p>
+    <input id="locpaste" type="text" placeholder='Paste LLM JSON or shorthand (e.g. 5090, 400W, 15c)' aria-label="Paste hardware profile">
+    <details id="locadv">
+      <summary>Tuning (VRAM, bandwidth, speculative ×, RAM offload)</summary>
+      <div class="form">
+        <span>VRAM</span><span class="row2"><input type="number" step="1" min="1" data-loc="vram" aria-label="VRAM in GB"><span class="unit">GB</span></span>
+        <span>Bandwidth</span><span class="row2"><input type="number" step="10" min="10" data-loc="bw" aria-label="Memory bandwidth in GB/s"><span class="unit">GB/s</span></span>
+        <span>Spec / eng</span><span class="row2"><input type="number" step="0.05" min="0.2" max="5" data-loc="spec" aria-label="Speculative or engine speed multiplier"><span class="unit">× (1.0 plain, ~1.55 MTP/DSpark)</span></span>
+        <span>RAM spill</span><span class="row2"><input type="number" step="8" min="0" data-loc="ram" aria-label="System RAM for offload in GB"><span class="unit">GB</span><input type="number" step="10" min="10" data-loc="ram_bw" aria-label="System RAM bandwidth in GB/s"><span class="unit">GB/s</span></span>
+      </div>
+    </details>
+    <small id="locsum"></small>
+    <small>Auto best-fit picks the highest precision that fits each model in VRAM (after OS &amp; KV headroom). Power is marginal active draw above idle, scaled by GPU utilization; ≈ marks estimated local figures.</small>
   </section>
   <footer>
     <button class="b boxed" data-act="reset">Reset filters</button>
