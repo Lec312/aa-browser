@@ -1407,6 +1407,11 @@ function stepShelfChase() {
   if (b) peek(b.el, true);
   if (shelfPeekIdx !== shelfTargetIdx) shelfChase = requestAnimationFrame(stepShelfChase);
 }
+$('shelf').addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch' || e.button) return;
+  shelfScroll.stop();
+  stopShelfChase();
+});
 $('shelf').addEventListener('pointerenter', e => {
   if (e.pointerType === 'touch') return;
   shelfSynced = false;
@@ -1531,7 +1536,7 @@ function scroller(box, { axis = 'y', stops, notch = 3, cache = true, onwheel, wh
     if (!cache || memo.key !== key) memo = { key, list: stops() };
     return memo.list;
   };
-  const stop = () => { cancelAnimationFrame(frame); frame = 0; goal = null; vel = 0; };
+  const stop = () => { cancelAnimationFrame(frame); clearTimeout(rest); frame = 0; rest = 0; goal = null; vel = 0; };
   // The position `pos` is kept as a float, with its velocity `vel`, so the spring is exact at any refresh rate and never slams the last
   // few px; it ends when it is within half a px and slow, and yields the moment anything else moves the box.
   const run = now => {
@@ -1617,10 +1622,13 @@ for (const id of ['sheet', 'creators', 'options']) fadeEnds($(id));
 fadeEnds($('bars'), 'y');  // lying bars fade at an end that has more; standing ones scroll sideways and have none
 for (const id of ['tabs', 'subbar']) fadeEnds($(id), 'x');
 const centerOf = (box, el) => { const b = box.getBoundingClientRect(), r = el.getBoundingClientRect(); return box.scrollLeft + r.left + r.width / 2 - (b.left + b.width / 2); };
-function bring(box, el, side = 0) {  // a chart in sight (`side` px clear of each end) leaves the strip alone; one out of sight is glided to its middle
-  const outer = box.getBoundingClientRect(), inner = el.getBoundingClientRect();
-  if (inner.left >= outer.left + side && inner.right <= outer.right - side) return;
-  shelfScroll.go(centerOf(box, el));
+function bring(box, els, side = 0) {  // a chart in sight (`side` px clear of each end) leaves the strip alone; one out of sight is glided to its middle
+  const list = Array.isArray(els) ? els : [els];
+  if (!list.length) return;
+  const outer = box.getBoundingClientRect();
+  if (list.some(el => { const r = el.getBoundingClientRect(); return r.left >= outer.left + side && r.right <= outer.right - side; })) return;
+  shelfSynced = true;
+  shelfScroll.go(centerOf(box, list[0]));
 }
 function reveal(box, el, side = 0) {  // scrolls only `box`, never the page, until `el` is inside it, `side` px clear
   const outer = box.getBoundingClientRect(), inner = el.getBoundingClientRect();
@@ -1972,6 +1980,7 @@ function renderGrid() {  // true if it did anything
       quietUntil = performance.now() + 2000;  // gives up after this long, if the row never gets there
       const goal = scrollGoal;
       later(() => {
+        shelfSynced = true;
         if (Math.abs(goal - shelf.scrollLeft) > 1200) shelfScroll.jump(goal);  // a long way is a jump; a short one glides
         else shelfScroll.go(goal);
       });
@@ -2135,7 +2144,11 @@ function sectionInView() {
   if (now && now !== S.tab) { S.tab = now; paintSection(); save(); }
 }
 
+let fromTileClick = false;
 function feature(tile) {  // keep it on the large chart, and lower the grid out of its way
+  shelfScroll.stop();
+  stopShelfChase();
+  fromTileClick = true;
   Object.assign(S, { x: wanted(tile.dataset.x, tile.dataset.y), y: tile.dataset.y, zoom: null, expanded: decked() });  // under standing bars the grid stays up
   render(true);
 }
@@ -3011,7 +3024,7 @@ document.addEventListener('click', e => {
   if (e.target.closest('#viewpop .go')) closeView();  // going somewhere puts the menu away; the toggles keep it open
   const el = e.target.closest('[data-act]');
   if (el) return perform(el.dataset.act, el);
-  const tile = e.target.closest('.tile');
+  const tile = e.target.closest('.tile') ?? (e.target.closest('#tiles') && peekedTile?.isConnected ? peekedTile : null);
   if (tile) feature(tile);
 });
 document.addEventListener('pointerdown', e => {
@@ -3137,10 +3150,11 @@ function announce(count) {
     (now.sort !== was.sort || now.dir !== was.dir) && at('#head', 'col', now.sort),
   ].filter(Boolean);
   const column = added('cols')[0], x = added('tx'), y = added('ty'), moved = now.x !== was.x || now.y !== was.y;
+  const skipBring = fromTileClick;
+  fromTileClick = false;
   later(() => {
     for (const el of marks.flatMap(m => [...document.querySelectorAll(m)])) UX.flash(el);
-    const on = moved && marked[0];
-    if (on) bring($('shelf'), on, 32);  // the strip stays where it is while the chart is in sight, clear of its arrows (no forced offsetWidth read!)
+    if (moved && !skipBring && marked.length) bring($('shelf'), marked, 32);  // the strip stays where it is while any copy of the chart is in sight, or after a tile click
     // what was added may be out of sight: a new column to the right, a new pair further along
     const th = column && document.querySelector(at('#head', 'col', column));
     if (th) reveal($('sheet'), th);
@@ -3239,8 +3253,11 @@ const sizeWatch = new ResizeObserver(() => {
   const moved = dims.w ? takeDims() : 0;
   if (!moved) return;
   if (moved === 2) { drawn.delete($('plot')); drawn.delete($('bars')); }  // a new size is not a change to animate
+  if (scrubbing) { drawLarge(S.x, S.y); return; }  // keep an active chart scrub alive when #legend wraps
+  const wasPeek = peekedTile;
   forgetGrid();
   render();
+  if (wasPeek?.isConnected) peek(wasPeek, true);  // keep the hovered/scrolled preview instead of snapping back to S.y
 });
 for (const el of [$('app'), stageBox, $('hudtop'), $('hudbottom'), $('gridbar'), $('shelf'), $('legend')]) sizeWatch.observe(el);
 addEventListener('popstate', () => {  // Back, Forward, or a share link pasted into this tab
