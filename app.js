@@ -214,6 +214,7 @@ const found = (c, words) => {
 
 const DEFAULT = {
   view: 'graphs', q: '', open: '', reasoning: '1', efforts: false, priced: false, mine: false, pinnedOnly: false,
+  latest: true,  // keep only the newest version of each model line (e.g. Fable 5.2 hides 5.1, while GPT-6 Luna stays if no newer Luna exists)
   retired: true,  // the models Artificial Analysis has retired, which keep their scores; off leaves them out
   apiOnly: false,  // only the models priced at API rates (no plan of their lab near the price chosen); `priced` is the opposite, Sub only; neither is both
   labs: [], labsOnly: false, hidden: [],  // `labs` are the hidden ones, or with labsOnly the only ones shown
@@ -289,8 +290,8 @@ const changes = () => Object.fromEntries(Object.entries(S).filter(([k, v]) => JS
 // The remembered view is numbered. When a default changes that browsing carries people away from, a view
 // remembered from before takes the new one, once. A link is what its sender saw, so it is left as it is.
 // Under each number, what a view remembered from before it gives up.
-const NEW_DEFAULTS = { 3: ['x', 'y', 'bx', 'zoom', 'tab'], 4: ['xlog', 'ylog'], 5: ['x', 'y'], 6: ['x', 'y'], 7: ['x', 'y', 'tab'], 8: ['x', 'y', 'tab'], 9: ['trim'], 10: ['tier'], 11: ['priced', 'apiOnly', 'tier', 'trim', 'xscale', 'yscale'], 12: ['lines'] };
-const VIEW = 12;
+const NEW_DEFAULTS = { 3: ['x', 'y', 'bx', 'zoom', 'tab'], 4: ['xlog', 'ylog'], 5: ['x', 'y'], 6: ['x', 'y'], 7: ['x', 'y', 'tab'], 8: ['x', 'y', 'tab'], 9: ['trim'], 10: ['tier'], 11: ['priced', 'apiOnly', 'tier', 'trim', 'xscale', 'yscale'], 12: ['lines'], 13: ['latest'] };
+const VIEW = 13;
 function remembered() {
   const last = store.get('aa-last');
   if (last) for (const [since, keys] of Object.entries(NEW_DEFAULTS))
@@ -849,22 +850,80 @@ const labShown = lab => S.labsOnly === S.labs.includes(lab);
 const modelShown = model => labShown(labOf(model)) && !S.hidden.includes(model);
 // A render asks for the models that match several times (each pool, with and without the hidden ones). The answer
 // depends only on these parts of the state and on the plans applied to the rows, so it is worked out once for them.
+const lineageCache = new Map();
+function lineageOf(r) {
+  const hit = lineageCache.get(r.model);
+  if (hit) return hit;
+  const fam = r.family || r.name || '';
+  const preview = /\b(preview|experimental|exp|beta)\b/i.test(fam);
+  const s = fam
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b(?:20\d{2}[-/]\d{2}(?:[-/]\d{2})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s*20\d{2})\b/gi, ' ')
+    .replace(/(?:^|[\s-])(?:0[1-9]|1[0-2])[0-3]\d\b/g, ' ')
+    .replace(/\b(?:preview|experimental|exp|latest|chat|instruct|reasoning|non-reasoning|it)\b/gi, ' ');
+  const ver = [];
+  const line = s
+    .replace(/\b([a-z]+?(?=\d))?(\d+(?:\.\d+)*)(?!(?:\.\d+)?[bmtkd]\b|[a-z0-9])/gi, (m, pre = '', num) => {
+      const parts = num.split('.').map(Number);
+      if (parts[0] >= 100) return m;
+      ver.push(...parts);
+      return pre ? pre + ' ' : ' ';
+    })
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const info = { key: `${r.creator}|${line}`, ver, rel: r.released || '', preview, old: !!r.old };
+  lineageCache.set(r.model, info);
+  return info;
+}
+function cmpVer(a, b) {
+  const n = Math.max(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const d = (a[i] || 0) - (b[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+function latestOnly(list) {
+  const best = new Map();
+  for (const r of list) {
+    const info = lineageOf(r), cur = best.get(info.key);
+    if (!cur) { best.set(info.key, info); continue; }
+    const vc = cmpVer(info.ver, cur.ver);
+    const newer = vc > 0
+      || (vc === 0 && ((info.rel && cur.rel && info.rel > cur.rel)
+        || (info.rel === cur.rel && ((cur.preview && !info.preview) || (cur.old && !info.old)))));
+    if (newer) best.set(info.key, info);
+  }
+  return list.filter(r => {
+    if (S.pins.includes(r.slug) || Object.hasOwn(S.compare, r.model)) return true;
+    const info = lineageOf(r), top = best.get(info.key);
+    if (!top || info === top) return true;
+    const vc = cmpVer(info.ver, top.ver);
+    if (vc < 0) return false;
+    if (vc === 0 && top.rel && info.rel && info.rel < top.rel) return false;
+    if (vc === 0 && info.rel === top.rel && ((info.preview && !top.preview) || (info.old && !top.old))) return false;
+    return true;
+  });
+}
+
 let dataVersion = 0;  // bumped each time applyPlans rewrites the rows
-const matched = new Map();  // pool -> { key, [anyModel]: the answer }
-function matches(anyModel = false, pool = rows) {  // `anyModel` ignores which models and labs are hidden
-  const key = JSON.stringify([dataVersion, S.q, S.open, S.reasoning, S.retired, S.priced, S.apiOnly, S.mine, S.plans, S.tier, S.pinnedOnly, S.pins, S.ranges, S.labs, S.labsOnly, S.hidden]);
+const matched = new Map();  // pool -> { key, [slotKey]: the answer }
+function matches(anyModel = false, pool = rows, keepOlder = false) {  // `anyModel` ignores which models and labs are hidden
+  const key = JSON.stringify([dataVersion, S.q, S.open, S.reasoning, S.latest, S.retired, S.priced, S.apiOnly, S.mine, S.plans, S.tier, S.pinnedOnly, S.pins, S.ranges, S.labs, S.labsOnly, S.hidden]);
   let slot = matched.get(pool);
   if (slot?.key !== key) matched.set(pool, slot = { key });
-  return (slot[anyModel] ??= findMatches(anyModel, pool)).slice();  // a copy, since callers sort and filter theirs
+  const sk = `${anyModel ? 1 : 0}:${keepOlder ? 1 : 0}`;
+  return (slot[sk] ??= findMatches(anyModel, pool, keepOlder)).slice();  // a copy, since callers sort and filter theirs
 }
 const searchText = new Map();  // row -> its name, creator and plan, lowercased, for the search box
-function findMatches(anyModel, pool) {
+function findMatches(anyModel, pool, keepOlder = false) {
   // "claude max, gpt" = (claude AND max) OR gpt
   const any = S.q.toLowerCase().split(',').map(part => part.split(/\s+/).filter(Boolean)).filter(words => words.length);
   const bounds = Object.entries(S.ranges).flatMap(([k, pair]) =>
     [0, 1].map(side => ({ k, side, x: pair[side] ? bound(pair[side], COL.get(k).f) : null }))).filter(b => b.x !== null);
   const mine = new Set(Object.values(S.plans));
-  return pool.filter(r => {
+  const found = pool.filter(r => {
     const text = any.length ? searchText.get(r) ?? searchText.set(r, `${r.name} ${r.creator} ${r.plan ?? ''}`.toLowerCase()).get(r) : '';
     return (!any.length || any.some(words => words.every(w => text.includes(w))))
       && (!S.open || r.open === (S.open === '1'))
@@ -878,6 +937,7 @@ function findMatches(anyModel, pool) {
       && (!S.pinnedOnly || !S.pins.length || S.pins.includes(r.slug))
       && bounds.every(b => within(r[b.k], b));
   });
+  return S.latest && !keepOlder && !anyModel ? latestOnly(found) : found;
 }
 function oneEach(list) {  // data.js is best-first, so this keeps each model's best variant, plus pinned ones
   const seen = new Set();
@@ -909,7 +969,7 @@ const number = (r, k) => reader(k)(r);
 // Each part of a render reads only some of the state, so it is worked again only when that has changed. Its signature
 // is the part of S it can depend on, written out; S is changed in place in places, so a signature is the safe way to know.
 const read = keys => JSON.stringify(keys.map(k => S[k]));
-const FILTERS = ['q', 'open', 'reasoning', 'retired', 'priced', 'apiOnly', 'mine', 'plans', 'tier', 'pinnedOnly', 'pins', 'ranges', 'labs', 'labsOnly', 'hidden'];
+const FILTERS = ['q', 'open', 'reasoning', 'latest', 'retired', 'priced', 'apiOnly', 'mine', 'plans', 'tier', 'pinnedOnly', 'pins', 'ranges', 'labs', 'labsOnly', 'hidden'];
 const STAGE = [...FILTERS, 'compare', 'efforts', 'lines', 'view'];  // what decides the rows each chart is drawn from
 const SHOWN = ['xscale', 'yscale', 'trim', 'frontier', 'labels', 'lines'];  // with the zoom, the rest of what the large chart reads
 
@@ -934,12 +994,13 @@ const smallKey = size => JSON.stringify([size, $('app').dataset.sheet, SMALL.map
 
 // the drawing of one chart: its scene, and what hovering and clicking need to know about it
 function chartOf(x, y, big, { size, zoom = big ? S.zoom : null, key }) {
-  const { every, base } = stage.get(poolOf(x, y)), [w, h] = size, strip = !big && $('app').dataset.sheet === 'strip';
+  const { every: latestEvery, allEvery, base } = stage.get(poolOf(x, y)), [w, h] = size, strip = !big && $('app').dataset.sheet === 'strip';
+  const timeline = COL.get(x).f === 'd' && !comparing();
+  const every = timeline ? allEvery : latestEvery;
   const [atX, atY] = [reader(x), reader(y)];
   let points = [];
   for (const r of every) { const px = atX(r), py = atY(r); if (Number.isFinite(px) && Number.isFinite(py)) points.push({ r, x: px, y: py }); }
   // Over time there are no effort lines: each model shows only its best variant (by the vertical metric), whatever the efforts setting says.
-  const timeline = COL.get(x).f === 'd' && !comparing();
   if (timeline) {
     const sign = COL.get(y).low ? -1 : 1, best = new Map();
     for (const p of points) { const q = best.get(p.r.model); if (!q || p.y * sign > q.y * sign) best.set(p.r.model, p); }
@@ -1010,7 +1071,7 @@ function prepareStage() {
   const lines = sheetMode() !== 'table' && S.lines;
   stage = new Map([rows, ecis].map(pool => {
     const list = visible(lines, pool);
-    return [pool, { every: comparing() ? visible(true, pool) : matches(false, pool), base: new Set(list), list }];
+    return [pool, { every: comparing() ? visible(true, pool) : matches(false, pool), allEvery: comparing() ? visible(true, pool) : matches(false, pool, true), base: new Set(list), list }];
   }));
 }
 const fade = (stops, to) => stops ? `linear-gradient(${to}, ${stops})` : 'none';  // a ramp's colour stops as a gradient
@@ -3073,7 +3134,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   tier: el => { const tier = +el.dataset.id; if (S.tier === tier) return false; S.tier = tier; S.plans = {}; applyPlans(); },  // a price puts every lab on its plan near it, over any pick of its own
   nexttier: () => { S.tier = nextTier(); S.plans = {}; applyPlans(); },  // the button on the page: Top, $20, $100, $200, and round again
   rmrange: el => { delete S.ranges[el.dataset.id]; },
-reset: () => { for (const k of ['q', 'open', 'reasoning', 'retired', 'efforts', 'priced', 'apiOnly', 'mine', 'pinnedOnly', 'labs', 'labsOnly', 'hidden', 'ranges']) S[k] = structuredClone(DEFAULT[k]); },
+  reset: () => { for (const k of ['q', 'open', 'reasoning', 'latest', 'retired', 'efforts', 'priced', 'apiOnly', 'mine', 'pinnedOnly', 'labs', 'labsOnly', 'hidden', 'ranges']) S[k] = structuredClone(DEFAULT[k]); },
   resetall: () => { S = clean(null); applyPlans(); },
   csv: () => (downloadCsv(), UX.toast('Downloaded aa-models.csv'), false),
   share: () => (Promise.resolve().then(() => navigator.clipboard.writeText(location.href)).then(() => drawViews('Link copied.'), () => drawViews('Copy it from the address bar.')), false),
@@ -3269,7 +3330,7 @@ const measure = (name, start, detail) => performance.measure(name, { start, deta
 // the toggles, the chart type and the cost choice show the state; only a change to it, or to the buttons themselves, rewrites them
 let menuKey = '';
 function syncMenu(chosen) {
-  const key = read(['labels', 'trim', 'frontier', 'lines', 'own', 'splits', 'bars', 'vert', 'priceBars', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + written.get($('subbar'));
+  const key = read(['labels', 'trim', 'frontier', 'lines', 'latest', 'own', 'splits', 'bars', 'vert', 'priceBars', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + written.get($('subbar'));
   if (key === menuKey) return;
   menuKey = key;
   // the plan price button: what every lab is priced on, and what the next click gives
@@ -3301,7 +3362,7 @@ function render(step = false, fromLive = false) {
   showSplit();
   prepareStage();
   const list = stage.get(current()).list;  // comparing shows every effort of the chosen models, within the filters
-  const active = ['open', 'reasoning', 'retired', 'priced', 'apiOnly', 'mine'].filter(k => S[k] !== DEFAULT[k]).length + !!(S.labs.length || S.labsOnly || S.hidden.length)
+  const active = ['open', 'reasoning', 'latest', 'retired', 'priced', 'apiOnly', 'mine'].filter(k => S[k] !== DEFAULT[k]).length + !!(S.labs.length || S.labsOnly || S.hidden.length)
     + Object.values(S.ranges).filter(pair => pair.some(Boolean)).length;
   setText($('filters'), active ? `Filters ${active}` : 'Filters');
   put($('pinchip'), S.pins.length ? `<button class="b" data-act="pinnedOnly" aria-pressed="${S.pinnedOnly}" title="Show only pinned models">Pinned ${S.pins.length}</button><button class="b" data-act="unpin" aria-label="Unpin all">×</button>` : '');
