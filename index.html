@@ -537,6 +537,7 @@ section.scroll { padding: 2px 10px 8px }
   <button id="viewsbtn" class="b row go" data-act="open" data-id="views"><span>Views</span></button>
   <button id="viewbtn" class="b row go" data-act="view" title="The table, over the lower screen (t)"><span>Table</span><kbd>t</kbd></button>
   <button id="helpbtn" class="b row go" data-act="open" data-id="help" title="What the mouse and keys do (?)"><span>Help</span><kbd>?</kbd></button>
+  <a id="sourcebtn" class="row go" href="https://github.com/Lec312/benchhub" target="_blank" rel="noreferrer" title="BenchHub source code, issues and pull requests on GitHub (MIT license)"><span>Source</span><kbd>GitHub ↗</kbd></a>
   <div class="grp">Charts</div>
   <div id="costrow" class="row" title="What every small chart is drawn against: the cost of a task on each lab's own plan, or at API prices">
     <span>Small charts vs</span>
@@ -643,12 +644,12 @@ section.scroll { padding: 2px 10px 8px }
           <option value="is:AWQ">AWQ / GPTQ 4-bit · 4.25 bits</option><option value="is:Q3">Q3_K_M · 3.91 bits</option><option value="is:Q2">Q2_K · 3.2 bits</option><option value="is:Q1">IQ1_M · 1.75 bits</option><option value="is:bits">Custom bits</option>
         </optgroup>
       </select><input type="number" step="0.1" min="0" data-loc="bits" class="narrow" aria-label="Bits per weight" title="Bits per weight: any number, 0.1 to 32"></span>
-      <span title="Type the tok/s you really get on one model, speculative decoding and all, and every estimate is scaled to match it, with no limits; Speed × is then ignored">Measured</span><span class="row2"><input data-loc="calModel" list="locmodels" placeholder="a model you timed" aria-label="A model you timed"><select data-loc="calQuant" class="narrow" aria-label="Its quantization"><option>Q8</option><option>Q6</option><option>Q5</option><option>Q4</option><option>NVFP4</option><option>MXFP4</option><option>AWQ</option><option>FP8</option><option>BF16</option><option>Q3</option><option>Q2</option><option>Q1</option><option value="bits">bits</option></select><input type="number" step="1" min="0" data-loc="calTps" class="narrow" placeholder="tok/s" aria-label="Its tokens per second"></span>
+      <span title="Type the tok/s you really get on one model, speculative decoding and all, and every estimate is scaled to match it, with no limits; Speed × is then ignored">Measured</span><span class="row2"><input data-loc="calModel" list="locmodels" placeholder="optional: model you timed" aria-label="A model you timed"><select data-loc="calQuant" class="narrow" aria-label="Its quantization"><option>Q8</option><option>Q6</option><option>Q5</option><option>Q4</option><option>NVFP4</option><option>MXFP4</option><option>AWQ</option><option>FP8</option><option>BF16</option><option>Q3</option><option>Q2</option><option>Q1</option><option value="bits">bits</option></select><input type="number" step="1" min="0" data-loc="calTps" class="narrow" placeholder="tok/s" aria-label="Its tokens per second"></span>
     </div>
-    <label><input type="checkbox" data-loc="fitOnly"> Only show models that fit</label>
+    <div class="lochead"><label><input type="checkbox" data-loc="fitOnly"> Only show models that fit</label><small id="loccal"></small></div>
     <div class="row2 locask"><button class="b boxed" data-act="locprompt" title="Copy a prompt that has your own LLM interview you, walk you through measuring your power draw and speed, and answer in one line this box reads">Ask your LLM</button><input id="locpaste" type="text" placeholder="then paste its reply, or type: 5090, 400W, 15c" aria-label="Paste your LLM's reply, or a shorthand such as 5090, 400W, 15c"></div>
     <details id="locadv">
-      <summary>Tuning <small id="loccal"></small></summary>
+      <summary>Tuning</summary>
       <div class="form">
         <span>VRAM</span><span class="row2"><input type="number" step="1" min="1" data-loc="vram" aria-label="VRAM in GB"><span class="unit">GB in all</span></span>
         <span>Bandwidth</span><span class="row2"><input type="number" step="10" min="10" data-loc="bw" aria-label="Memory bandwidth in GB/s" title="The spec sheet's peak; about 75% of it is taken as reachable"><span class="unit">GB/s, spec sheet</span></span>

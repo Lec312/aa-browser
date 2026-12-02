@@ -407,14 +407,14 @@ const GPU_BY_ID = new Map(GPU_PRESETS.map(p => [p[0], p]));
 const LOCAL_DEFAULT = { on: false, preset: 'rtx5090', name: 'RTX 5090 (32 GB)', count: 1, vram: 32, bw: 1792, watts: 475, cents: 17, prec: 'fit:Q4', bits: 2.5, spec: 1, ram: 32, ram_bw: 80, fitOnly: false, calModel: '', calQuant: 'Q4', calTps: 0 };
 const LOCAL_PROMPT = `I want to price running open-weight LLMs on my own hardware for BenchHub (lec312.github.io/benchhub). Interview me in at most five short questions, then reply with one line of JSON and nothing else.
 
-Ask about: my GPU model and how many; any power limit or undervolt; my system RAM; the app I run models in (LM Studio, llama.cpp, Ollama, vLLM, SGLang...) and whether it uses speculative decoding (MTP, EAGLE, a draft model); my electricity rate.
+Ask about: my GPU model and how many; any power limit or undervolt; my system RAM; the app I run models in (LM Studio, llama.cpp, Ollama, vLLM, SGLang, Basalt...) and whether it uses speculative decoding (MTP, EAGLE, DSpark, a draft model); my electricity rate.
 
 Measure rather than guess:
 - Power: have me read the GPU's draw while a long reply is generating and again at idle. NVIDIA: nvidia-smi --query-gpu=power.draw --format=csv -lms 500 · Mac: sudo powermetrics --samplers gpu_power · AMD: rocm-smi --showpower. watts = (generating - idle) / 0.9 for the power supply's losses, summed over every GPU. It is not the power limit.
 - Rate: the total on my bill divided by the kWh it charges for, delivery and taxes included, converted to US dollars.
-- Speed, if I can: one model I run, its quantization, and its tokens per second with speculative decoding off.
+- Speed, if I can: one model I run, its quantization, and my actual tokens per second (with speculative decoding on if I use it; BenchHub scales every other model to match).
 
-{"name":"short rig label","count":number of GPUs,"vram":GB per GPU (unified memory such as a Mac: what the GPU may use, about 75% of RAM),"bw":memory bandwidth per GPU in GB/s from the spec sheet (the peak figure, not a measured one),"watts":measured as above,"kwh":US dollars per kWh,"ram":system RAM in GB (0 on unified memory),"ram_bw":system RAM bandwidth in GB/s (dual-channel DDR5 is about 80),"speed":speed-up from speculative decoding (1 when off; MTP or EAGLE usually 1.3 to 1.8),"floor":lowest quantization I accept ("Q8","Q6","Q5","Q4","Q3" or "Q2"),"measured":{"model":"its name as Artificial Analysis lists it","quant":"e.g. Q4_K_M, NVFP4, MXFP4, FP8","tps":tokens per second} or null}`;
+{"name":"short rig label","count":number of GPUs,"vram":GB per GPU (unified memory such as a Mac: what the GPU may use, about 75% of RAM),"bw":memory bandwidth per GPU in GB/s from the spec sheet (the peak figure, not a measured one),"watts":measured as above,"kwh":US dollars per kWh,"ram":system RAM in GB (0 on unified memory),"ram_bw":system RAM bandwidth in GB/s (dual-channel DDR5 is about 80),"speed":speed-up from speculative decoding (used only when measured is null; 1 when off, 1.3 to 1.8 typical),"floor":lowest quantization I accept ("Q8","Q6","Q5","Q4","Q3","Q2","Q1", or any custom bits/weight number like 2.5),"measured":{"model":"its name as Artificial Analysis lists it","quant":"e.g. Q4_K_M, NVFP4, MXFP4, FP8, or bits/weight number","tps":actual tokens per second} or null}`;
 // Bits per weight. GGUF from llama.cpp's quantize table (Q8_0 8.5, Q6_K 6.56, Q5_K_M ~5.7, Q4_K_M ~4.85, Q3_K_M 3.91, Q2_K ~3.2, IQ1_M 1.75);
 // NVFP4 is 4 + 8/16 (an FP8 scale per 16), MXFP4 4 + 8/32 (an E8M0 scale per 32); 4-bit AWQ/GPTQ with group-128 scales about 4.25.
 const FORMATS = { BF16: 16, FP8: 8, Q8: 8.5, Q6: 6.56, Q5: 5.7, Q4: 4.85, NVFP4: 4.5, MXFP4: 4.25, AWQ: 4.25, Q3: 3.91, Q2: 3.2, Q1: 1.75 };
@@ -434,10 +434,12 @@ const gangOf = n => 1 + 0.75 * (n - 1);  // tensor-parallel: each added GPU brin
 let L = { ...LOCAL_DEFAULT, ...(store.get('aa-rig') || {}) };  // a new key: 'aa-local' held the old precision names and no RAM
 const saveLocal = () => store.set('aa-rig', L);
 function applyPreset(id, count = L.count) {
+  const wasUnified = !!GPU_BY_ID.get(L.preset)?.[5];
   const p = GPU_BY_ID.get(id) ?? GPU_BY_ID.get('custom');
   L.preset = p[0];
   if (p[0] === 'custom') return;
   L.count = p[5] ? 1 : Math.max(1, +count || 1);
+  if (p[5]) L.ram = 0; else if (wasUnified && !L.ram) L.ram = LOCAL_DEFAULT.ram;
   L.name = (L.count > 1 ? `${L.count}× ` : '') + p[1];
   L.vram = Math.round(p[2] * L.count);
   L.bw = Math.round(p[3] * gangOf(L.count));
@@ -458,11 +460,19 @@ function parseLocalPaste(raw) {
       if (num(o.watts) !== undefined) L.watts = num(o.watts);
       if (kwh !== undefined) L.cents = kwh <= 2 ? +(kwh * 100).toFixed(2) : kwh;
       else if (num(o.cents) !== undefined) L.cents = num(o.cents);
-      if (speed) L.spec = speed;
+      L.spec = speed ?? 1;
       if (num(o.ram) !== undefined) L.ram = num(o.ram);
       if (num(o.ram_bw)) L.ram_bw = num(o.ram_bw);
-      if (num(o.floor)) Object.assign(L, { prec: 'fit:bits', bits: num(o.floor) }); else if (LADDER.includes(fmtOf(o.floor))) L.prec = 'fit:' + fmtOf(o.floor);
-      if (m?.model && num(m.tps)) Object.assign(L, { calModel: String(m.model).slice(0, 80), calQuant: fmtOf(m.quant) ?? 'Q4', calTps: num(m.tps) });
+      const fix = o.precision ?? o.format;
+      if (fix === 'native') L.prec = 'is:native';
+      else if (num(fix)) Object.assign(L, { prec: 'is:bits', bits: num(fix) });
+      else if (FORMATS[fmtOf(fix)]) L.prec = 'is:' + fmtOf(fix);
+      else if (num(o.floor)) Object.assign(L, { prec: 'fit:bits', bits: num(o.floor) });
+      else if (LADDER.includes(fmtOf(o.floor))) L.prec = 'fit:' + fmtOf(o.floor);
+      if (m?.model && num(m.tps)) {
+        const mq = num(m.quant) ? (L.bits = num(m.quant), 'bits') : (fmtOf(m.quant) ?? 'Q4');
+        Object.assign(L, { calModel: String(m.model).slice(0, 80), calQuant: mq, calTps: num(m.tps) });
+      } else Object.assign(L, { calModel: '', calTps: 0 });  // do not carry an earlier rig's calibration onto a new paste
       L.preset = 'custom'; L.on = true;
       return true;
     } catch {}
@@ -471,7 +481,7 @@ function parseLocalPaste(raw) {
   const low = text.toLowerCase();
   const cnt = +(low.match(/\b([1-8])\s*[x×]\b/)?.[1] || low.match(/\b[x×]\s*([1-8])\b/)?.[1] || 1);
   const match = GPU_PRESETS.find(([id, lbl]) => id !== 'custom' && (low.includes(id.replace('_', ' ')) || low.includes(lbl.toLowerCase().split(' (')[0].replace(/^rtx |^mac |^rx /, ''))));
-  if (match) applyPreset(match[0], cnt);
+  if (match) { applyPreset(match[0], cnt); Object.assign(L, { calModel: '', calTps: 0, spec: 1 }); }
   const wm = low.match(/(\d+(?:\.\d+)?)\s*w\b/);
   const cm = low.match(/(\d+(?:\.\d+)?)\s*(?:c|¢|cents?)\b/) || low.match(/\$\s*(0?\.\d+)/);
   if (wm) { L.watts = +wm[1]; if (!match) L.preset = 'custom'; }

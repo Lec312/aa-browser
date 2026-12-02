@@ -122,11 +122,14 @@ The rules the code keeps, so that it stays fast as the data grows:
 
 Push to `main` on a public repository, then set **Settings → Pages → Source** to **GitHub Actions**. `.github/workflows/site.yml` checks hourly, re-crawls fully once a day, commits the data when it changes, packs the site with `pack.py`, and deploys. The page is `noindex`.
 
-The code is MIT licensed. The data is not covered by that license.
+The application code is [MIT licensed](LICENSE). Model data, benchmark results, and creator logos belong to their respective publishers (Artificial Analysis, Epoch AI, ARC Prize, Snorkel, mypriors, and each benchmark's authors) and are not covered by the MIT license.
 
-## Forking
+## Contributing & Forking
 
-1. Fork the repository and open `index.html` to work on it: plain scripts, no bundler, no dependencies. `python3 pack.py out --minify` builds what is deployed (needs Node for `--minify`); `python3 build.py` re-crawls the data (Python 3, standard library only).
-2. To publish your own copy: in the fork, **Settings → Actions → General → Workflow permissions**, allow read and write (the workflow commits refreshed data), then **Settings → Pages → Source: GitHub Actions**, and run **Update data and deploy** once from the Actions tab.
-3. Add models of your own in `custom-models.json`; they are merged into the page live.
+Issues and pull requests are welcome — BenchHub is fully open source and built to be easy to collaborate on:
+
+1. **Zero build step:** Fork or clone the repository and open `index.html` directly in a browser — plain HTML, CSS, and JavaScript with no bundler or runtime dependencies. Keep changes lean (minimal LOC and visual bloat) and run `node --check app.js` (and `python3 pack.py out --minify` if testing the deployed bundle; `python3 build.py` refreshes data using Python 3 standard library only).
+2. **Pull requests & issues:** Open an issue to discuss bugs, benchmark additions, or UI ideas, or send a PR directly against `main`.
+3. **Publishing your own fork:** In your fork, set **Settings → Actions → General → Workflow permissions** to read and write (the workflow commits refreshed data), then **Settings → Pages → Source: GitHub Actions**, and run **Update data and deploy** once from the Actions tab.
+4. **Custom models:** Add models of your own in `custom-models.json`; they are merged into the page live.
 
