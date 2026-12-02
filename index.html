@@ -547,6 +547,10 @@ section.scroll { padding: 2px 10px 8px }
     <span>API speeds <small id="livespeedstat" style="color:var(--dim)"></small></span>
     <span class="seg"><button class="b" data-act="livespeed" data-id="daily">Daily</button><button class="b" data-act="livespeed" data-id="live">Live</button></span>
   </div>
+  <div id="speedtierrow" class="row" title="Apply official Fast or Ultrafast serving tiers (updates both Tokens/s and API/plan cost burn rates for eligible models)">
+    <span>Speed tier</span>
+    <span class="seg"><button class="b" data-act="speedtier" data-id="std">Std</button><button class="b" data-act="speedtier" data-id="fast">Fast</button><button class="b" data-act="speedtier" data-id="ultrafast">Ultra</button></span>
+  </div>
   <div id="stepper" class="row" title="Flip the large chart through the grid below (mouse wheel, or ← →)">
     <span>Flip chart</span>
     <span class="seg"><button class="b" data-act="step" data-id="-1" aria-label="Previous chart in the grid">‹</button><small id="steppos"></small><button class="b" data-act="step" data-id="1" aria-label="Next chart in the grid">›</button></span>
@@ -672,7 +676,8 @@ section.scroll { padding: 2px 10px 8px }
       ECI: <a href="https://epoch.ai/eci" target="_blank" rel="noreferrer"><u>Epoch AI</u></a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer"><u>CC BY 4.0</u></a>, snapshot <span id="esnapshot"></span>.
       ARC-AGI-3: <a href="https://arcprize.org/leaderboard" target="_blank" rel="noreferrer"><u>ARC Prize</u></a>;
       OSWorld 2: its <a href="https://snorkel.ai/leaderboard/os-world-2-0/" target="_blank" rel="noreferrer"><u>official board</u></a>; snapshot <span id="bsnapshot"></span>.
-      API speeds: <a href="https://openrouter.ai" target="_blank" rel="noreferrer"><u>OpenRouter</u></a> 24h avg &amp; <a href="https://artificialanalysis.ai/leaderboards/providers" target="_blank" rel="noreferrer"><u>AA Providers</u></a>, updated <span id="ssnapshot"></span>.
+      API speeds: <a href="https://openrouter.ai" target="_blank" rel="noreferrer"><u>OpenRouter</u></a> 24h avg &amp; <a href="https://artificialanalysis.ai/leaderboards/providers" target="_blank" rel="noreferrer"><u>AA Providers</u></a>;
+      real sub speeds: <a href="https://slopalytics.com" target="_blank" rel="noreferrer"><u>Slopalytics</u></a> (T3 Code 14d telemetry), updated <span id="ssnapshot"></span>.
       Each score belongs to its benchmark's publisher.</small>
   </footer>
 </div>

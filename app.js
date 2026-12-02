@@ -23,7 +23,9 @@ const setOn = (el, name, on) => { on = !!on; if (el.classList.contains(name) !==
 const SUBSCRIPTION = [
   ['sub_cost', '$', true, 'Sub $/task'], ['sub_x', 'x', false, 'API value per $'], ['sub_tasks', 'i', false, 'Plan tasks/month'],
   ['sub_fee', '$', true, 'Plan $/month'], ['sub_run', '$', true, 'Sub index run cost'],
-].map(([k, f, low, l]) => ({ k, f, low, l, g: 'Subscription', free: k === 'sub_cost' || k === 'sub_run' }));
+  ['sub_tps', 'i', false, 'Sub eff. tok/s'], ['sub_turn', 's', true, 'Sub s/turn'], ['sub_ratio', '%', false, 'Sub / API speed'],
+].map(([k, f, low, l]) => ({ k, f, low, l, g: 'Subscription', free: k === 'sub_cost' || k === 'sub_run',
+  url: k === 'sub_tps' || k === 'sub_turn' || k === 'sub_ratio' ? 'https://slopalytics.com' : undefined }));
 const LOCAL_COLS = [
   ['local_cost', '$', true, 'Local $/task'], ['local_price', '$', true, 'Local $/M'],
   ['local_tps', 'i', false, 'Local tok/s'], ['local_q', 't', false, 'Local precision'],
@@ -544,8 +546,8 @@ function calibrate() {
 }
 const isCostCol = k => k === 'cost' || k === 'run_cost' || k === 'price_out' || k === 'sub_cost' || k === 'sub_run' || k === 'local_cost' || k === 'local_price' || /\.(\$s?)$/.test(k);
 
-// Daily-averaged multi-source API speeds (OpenRouter 24h + AA Providers + tiers) and optional live hourly overlay.
-let liveSpeedOn = false;
+// Daily-averaged multi-source API speeds (OpenRouter 24h + AA Providers + Slopalytics real sub + tiers) and optional live hourly overlay.
+let liveSpeedOn = false, speedTier = 'std';  // 'std' | 'fast' | 'ultrafast'
 const liveOr = new Map();  // OpenRouter permaslug -> { or, orMax, orLat, at }
 function applySpeeds() {
   for (const r of [...rows, ...ecis]) {
@@ -558,18 +560,30 @@ function applySpeeds() {
     if (orTps !== undefined) r['p:openrouter-tps'] = orTps; else delete r['p:openrouter-tps'];
     if (orLat !== undefined) r['p:openrouter-latency'] = orLat; else delete r['p:openrouter-latency'];
 
-    delete r.speedNote; delete r.ttftNote; delete r.timeNote; delete r.fastHost; delete r.speedTiers;
+    delete r.speedNote; delete r.ttftNote; delete r.timeNote; delete r.fastHost;
+    delete r.speedTiers; delete r.activeTier; delete r.subSpeedNote;
+
+    let baseSp;
     if (lv?.or) {
-      r.speed = lv.or;
+      baseSp = lv.or;
       r.speedNote = 'OpenRouter live (last hour)';
     } else if (b.speed !== undefined) {
-      r.speed = b.speed;
+      baseSp = b.speed;
     } else if (sp?.or !== undefined) {
-      r.speed = sp.or;
+      baseSp = sp.or;
       r.speedNote = 'OpenRouter 24h avg';
     } else if (sp?.sib !== undefined) {
-      r.speed = sp.sib;
+      baseSp = sp.sib;
       r.speedNote = 'Same-weights variant';
+    }
+
+    const tierInfo = speedTier !== 'std' ? sp?.tiers?.[speedTier] : null;
+    if (tierInfo?.tps > 0) {
+      r.speed = tierInfo.tps;
+      r.activeTier = { name: speedTier, ...tierInfo };
+      r.speedNote = `${speedTier === 'ultrafast' ? 'Ultrafast' : 'Fast'} tier`;
+    } else if (baseSp !== undefined) {
+      r.speed = baseSp;
     } else {
       delete r.speed;
     }
@@ -586,22 +600,36 @@ function applySpeeds() {
       delete r.ttft;
     }
 
+    const tierMax = sp?.tiers ? Math.max(...Object.values(sp.tiers).map(t => t?.tps || 0), 0) : 0;
     const orMax = lv?.orMax ?? sp?.orMax ?? 0, aaFast = sp?.fast ?? 0, curSp = r.speed ?? 0;
-    const best = Math.max(aaFast, orMax, curSp);
+    const best = Math.max(aaFast, orMax, tierMax, curSp);
     if (best > 0) {
       r.speed_max = best;
-      if (aaFast > 0 && aaFast >= orMax && aaFast >= curSp) r.fastHost = sp.host;
+      if (tierMax > aaFast && tierMax > orMax && tierMax > curSp) r.fastHost = `${r.creator} Fast`;
+      else if (aaFast > 0 && aaFast >= orMax && aaFast >= curSp) r.fastHost = sp.host;
       else if (orMax > curSp) r.fastHost = 'OpenRouter fastest';
     } else {
       delete r.speed_max;
     }
     if (sp?.tiers) r.speedTiers = sp.tiers;
 
-    if (b.time !== undefined && !lv?.or) {
+    // Real-world subscription harness effective speed (Slopalytics / T3 Code 14d telemetry)
+    if (sp?.subTps > 0) {
+      r.sub_tps = sp.subTps;
+      if (sp.subTurn > 0) r.sub_turn = sp.subTurn; else delete r.sub_turn;
+      if (baseSp > 0) r.sub_ratio = sp.subTps / baseSp; else delete r.sub_ratio;
+      const turns = sp.subN >= 1000 ? `${Math.round(sp.subN / 1000)}k` : String(sp.subN);
+      const alts = sp.harnesses ? Object.entries(sp.harnesses).filter(([h]) => h !== sp.subHar).map(([h, v]) => `${h} ${Math.round(v)}`).join(' · ') : '';
+      r.subSpeedNote = `${sp.subHar}: ${sp.subTps} eff. tok/s (${turns} turns, 14d)${alts ? ' · ' + alts : ''}`;
+    } else {
+      delete r.sub_tps; delete r.sub_turn; delete r.sub_ratio;
+    }
+
+    if (b.time !== undefined && !lv?.or && !tierInfo) {
       r.time = b.time;
     } else if (r.out_tokens > 0 && r.speed > 0) {
       r.time = (r.ttft || 0) + r.out_tokens / r.speed;
-      r.timeNote = lv?.or ? 'Estimated from live OpenRouter speed' : 'Estimated from output tokens ÷ speed';
+      r.timeNote = tierInfo ? `Estimated at ${r.speedNote}` : lv?.or ? 'Estimated from live OpenRouter speed' : 'Estimated from output tokens ÷ speed';
     } else if (b.time !== undefined) {
       r.time = b.time;
     } else {
@@ -627,12 +655,32 @@ function applyPlans() {
       for (const k of ['cost', 'run_cost', 'price_out']) if (r._api[k] !== undefined) r[k] = r._api[k]; else delete r[k];
       for (const [own] of OWN_SUB) if (r._api[own] !== undefined) r[own] = r._api[own]; else delete r[own];
     }
+    const tier = r.activeTier, apiMult = tier?.apiMult || 1;
+    if (apiMult !== 1) {
+      for (const k of ['cost', 'run_cost', 'price_out']) if (r[k] !== undefined) r[k] *= apiMult;
+      for (const [own] of OWN_SUB) if (r[own] !== undefined) r[own] *= apiMult;
+    }
     const p = extra.plans[extra.plan[r.slug]];
-    const name = p && (Object.hasOwn(offersOf(p), S.plans[p.lab]) ? S.plans[p.lab] : ownPlan(p, S.tier));
-    const [share, fee, note] = name ? offersOf(p)[name] : [1, undefined, p && S.tier && ownPlans(p).length ? NO_PLAN_NEAR(S.tier) : AT_API_RATE];
-    const derived = { sub_cost: r.cost * share, sub_run: r.run_cost * share, sub_x: name ? 1 / share : undefined, sub_fee: fee, sub_tasks: fee / (r.cost * share) };
+    let name = p && (Object.hasOwn(offersOf(p), S.plans[p.lab]) ? S.plans[p.lab] : ownPlan(p, S.tier));
+    let [share, fee, note] = name ? offersOf(p)[name] : [1, undefined, p && S.tier && ownPlans(p).length ? NO_PLAN_NEAR(S.tier) : AT_API_RATE];
+    let subMult = 1;
+    if (tier) {
+      if (tier.plan && p && Object.hasOwn(offersOf(p), tier.plan)) {
+        name = tier.plan;
+        [share, fee, note] = offersOf(p)[name];
+      }
+      if (tier.planMult && name && (!tier.plan || name === tier.plan)) {
+        subMult = tier.planMult / apiMult;  // planMult multiplies standard plan burn (base API * share * planMult)
+        note = [note, `${tier.name === 'ultrafast' ? 'Ultrafast' : 'Fast'}: ${tier.planMult}× plan usage`].filter(Boolean).join(' · ');
+      } else {
+        name = undefined; share = 1; fee = undefined;
+        note = `${tier.name === 'ultrafast' ? 'Ultrafast' : 'Fast'} tier billed at ${apiMult}× API rate (outside plan)`;
+      }
+    }
+    const effShare = share * subMult;
+    const derived = { sub_cost: r.cost * effShare, sub_run: r.run_cost * effShare, sub_x: name ? 1 / (share * (tier?.planMult || 1)) : undefined, sub_fee: fee, sub_tasks: fee / (r.cost * effShare) };
     for (const [k, v] of Object.entries(derived)) if (Number.isFinite(v)) r[k] = v; else delete r[k];
-    for (const [own, twin] of OWN_SUB) { const v = r[own] * share; if (Number.isFinite(v)) r[twin] = v; else delete r[twin]; }
+    for (const [own, twin] of OWN_SUB) { const v = r[own] * effShare; if (Number.isFinite(v)) r[twin] = v; else delete r[twin]; }
     if (name) r.plan = name; else delete r.plan;
     r.planNote = note || '';
     const loc = estimateLocal(r);
@@ -694,12 +742,18 @@ function speedCaveat(r, k) {
   if (k === 'speed' && r.speedNote) parts.push(`Speed: ${r.speedNote}`);
   if (k === 'ttft' && r.ttftNote) parts.push(`First token: ${r.ttftNote}`);
   if (k === 'time' && r.timeNote) parts.push(r.timeNote);
+  if ((k === 'sub_tps' || k === 'sub_turn' || k === 'sub_ratio' || k === 'speed') && r.subSpeedNote) {
+    parts.push(`Sub: ${r.subSpeedNote}`);
+  }
   if ((k === 'speed_max' || k === 'speed') && r.fastHost && r.speed_max > (r.speed || 0) * 1.05) {
     parts.push(`Fastest API: ${r.fastHost} (${Math.round(r.speed_max)} tok/s)`);
   }
-  if ((k === 'speed' || k === 'speed_max' || isPlan(k)) && r.speedTiers) {
-    const t = Object.entries(r.speedTiers).map(([n, v]) => `${n[0].toUpperCase() + n.slice(1)} ${Math.round(v)} tok/s`).join(' · ');
-    if (t) parts.push(`Speed tiers: ${t}`);
+  if ((k === 'speed' || k === 'speed_max' || k === 'sub_tps' || isPlan(k)) && r.speedTiers) {
+    const t = Object.entries(r.speedTiers).map(([n, v]) => {
+      const m = [v.apiMult ? `${v.apiMult}× API` : '', v.planMult ? `${v.planMult}× ${v.plan || 'plan'}` : ''].filter(Boolean).join(', ');
+      return `${n[0].toUpperCase() + n.slice(1)} ${Math.round(v.tps)} tok/s${m ? ` (${m})` : ''}`;
+    }).join(' · ');
+    if (t) parts.push(`Tiers: ${t}`);
   }
   return parts.join(' · ');
 }
@@ -2292,8 +2346,9 @@ function pointAt(event) {  // only the large chart and the bars have dots to poi
 // Hovering shows a chart's two axes, then the figures that explain each one: what a time, a price or a
 // plan cost is made of. An extra benchmark comes with the cost and time measured on its own runs.
 const RELATED = Object.fromEntries(Object.entries({
-  time: 'speed speed_max out_tokens ttfa ttft', speed: 'speed_max p:openrouter-tps time ttfa ttft out_tokens',
-  speed_max: 'speed p:openrouter-tps ttft time', ttft: 'speed speed_max ttfa time', ttfa: 'speed ttft time',
+  time: 'speed sub_tps speed_max out_tokens ttfa ttft', speed: 'sub_tps speed_max p:openrouter-tps time ttfa ttft out_tokens',
+  speed_max: 'speed sub_tps p:openrouter-tps ttft time', ttft: 'speed speed_max ttfa time', ttfa: 'speed ttft time',
+  sub_tps: 'speed sub_ratio sub_turn speed_max sub_cost', sub_turn: 'sub_tps speed time sub_cost', sub_ratio: 'sub_tps speed sub_turn',
   out_tokens: 'cost price_out time speed', cost: 'sub_cost out_tokens price_in price_out price_cache',
   run_cost: 'cost out_tokens price_in price_out', price_in: 'price_out price_cache cost', price_out: 'price_in out_tokens price_cache cost',
   price_cache: 'cache_off price_in price_out', cache_off: 'price_cache price_in price_out',
@@ -2733,7 +2788,7 @@ for (const [id, opener] of [['panel', 'filters'], ['views', 'viewmenu'], ['compa
 // ---- actions ----
 const flip = (list, item) => list.includes(item) ? list.filter(v => v !== item) : [...list, item];
 // The usual horizontal metrics come first in its list, after the charted benchmark's own cost and time.
-const QUICK_X = [...extra.plans.length ? ['sub_cost'] : [], 'cost', 'time', 'out_tokens', 'speed', 'speed_max', 'released', ...ecis.length ? ['eci'] : []];
+const QUICK_X = [...extra.plans.length ? ['sub_cost'] : [], 'cost', 'time', 'out_tokens', 'speed', 'sub_tps', 'speed_max', 'released', ...ecis.length ? ['eci'] : []];
 // the horizontal metric picked on the large chart is also what the grid charts against (`bx`): a tile's chart, the wheel's flip and a click on a tile all use it,
 // and they put the old one back. A benchmark's own run cost or time (`ownRun`) is per chart, so it is not.
 const axisAction = a => el => pickMetric(el, k => { S[a] = k; if (a === 'x' && !ownRun.test(k)) { S.bx = k; S.own = false; } S.zoom = null; },
@@ -2812,7 +2867,18 @@ function syncLiveUi(note) {
   for (const el of document.querySelectorAll('#livespeedrow [data-act="livespeed"]')) {
     setAttr(el, 'aria-pressed', (el.dataset.id === 'live') === liveSpeedOn);
   }
+  for (const el of document.querySelectorAll('#speedtierrow [data-act="speedtier"]')) {
+    setAttr(el, 'aria-pressed', el.dataset.id === speedTier);
+  }
   setText($('livespeedstat'), note ?? (liveSpeedOn ? (liveOr.size ? `· ${liveOr.size} live` : '· live') : ''));
+}
+function setSpeedTier(tier, say) {
+  speedTier = ['std', 'fast', 'ultrafast'].includes(tier) ? tier : 'std';
+  if (say) store.set('aa-speed-tier', speedTier);
+  applyPlans();
+  render();
+  syncLiveUi();
+  if (say) UX.toast(speedTier === 'std' ? 'Speed tier: Standard' : `Speed tier: ${speedTier === 'ultrafast' ? 'Ultrafast' : 'Fast'} (updated eligible speeds & costs)`);
 }
 async function refreshLiveSpeeds() {
   if (!liveSpeedOn) return;
@@ -2866,22 +2932,48 @@ async function checkFreshData() {
     const last = +sessionStorage.getItem('aa-manifest-at') || 0;
     if (Date.now() - last < 5 * 60e3) return;
     sessionStorage.setItem('aa-manifest-at', String(Date.now()));
-    const r = await fetch(`${LIVE_RAW}/manifest.json?t=${Date.now()}`);
-    if (!r.ok) return;
-    const m = await r.json();
-    if (m.speeds && m.speeds > (speeds.updated || '')) {
-      const sr = await fetch(`${LIVE_RAW}/speeds.js?t=${Date.now()}`);
-      if (sr.ok) {
-        const txt = await sr.text();
-        speeds = JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf(';')));
-        $('ssnapshot').textContent = speeds.updated || 'unavailable';
-        applyPlans();
-        render();
+    const [mr, pr] = await Promise.all([
+      fetch(`${LIVE_RAW}/manifest.json?t=${Date.now()}`).catch(() => null),
+      fetch('https://mypriors.com/api/plan-prices').catch(() => null),
+    ]);
+    let changed = false;
+    if (pr?.ok) {
+      const prices = await pr.json();
+      if (prices?.models?.length && prices.date && prices.date >= (extra.date || '')) {
+        const share = p => [p.ratio, p.feeUsd, p.preliminary?.short || (!['high', 'medium', null, undefined].includes(p.confidence) ? `confidence: ${p.confidence}` : '')];
+        const plans = [], of = {}, slugs = new Set(rows.map(r => r.slug));
+        for (const m of prices.models) {
+          const mine = (m.aa || []).filter(s => slugs.has(s));
+          if (!mine.length) continue;
+          for (const s of mine) of[s] = plans.length;
+          const options = Object.fromEntries(Object.entries(m.plans || {}).map(([k, v]) => [k, share(v)]));
+          plans.push({ lab: m.lab, plan: m.plan, is: share(m), options });
+        }
+        if (plans.length >= Math.max(20, extra.plans.length * 0.7) && JSON.stringify(plans) !== JSON.stringify(extra.plans)) {
+          extra.plans = plans; extra.plan = of;
+          extra.labs = prices.labs.map(l => ({ id: l.id, name: l.name, plans: l.plans.map(p => [p.plan, p.feeUsd]) }));
+          extra.date = prices.date;
+          $('snapshot').textContent = extra.date;
+          changed = true;
+        }
       }
     }
-    if ((m.data && m.data > updated) || (m.epoch && m.epoch > (epoch.date || ''))) {
-      UX.toast('New AA / Epoch model data is live', 'Reload', () => location.reload());
+    if (mr?.ok) {
+      const m = await mr.json();
+      if (m.speeds && m.speeds > (speeds.updated || '')) {
+        const sr = await fetch(`${LIVE_RAW}/speeds.js?t=${Date.now()}`);
+        if (sr.ok) {
+          const txt = await sr.text();
+          speeds = JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf(';')));
+          $('ssnapshot').textContent = speeds.updated || 'unavailable';
+          changed = true;
+        }
+      }
+      if ((m.data && m.data > updated) || (m.epoch && m.epoch > (epoch.date || ''))) {
+        UX.toast('New AA / Epoch model data is live', 'Reload', () => location.reload());
+      }
     }
+    if (changed) { applyPlans(); drawPanel(); render(); }
   } catch {}
 }
 
@@ -2924,6 +3016,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   fam: el => { S.fam = S.fam === el.dataset.id ? '' : el.dataset.id; },
   cost: el => { if (S.bx === el.dataset.id) return false; S.bx = S.x = el.dataset.id; },
   livespeed: el => (setLiveSpeeds(el.dataset.id === 'live', true), false),
+  speedtier: el => (setSpeedTier(el.dataset.id, true), false),
   bx: el => {
     pickMetric(el, k => { S.bx = S.x = k; S.own = false; }, { current: S.bx });
     return false;
@@ -3308,6 +3401,7 @@ $('esnapshot').textContent = epoch.date || 'unavailable';
 $('bsnapshot').textContent = boards.date || 'unavailable';
 $('ssnapshot').textContent = speeds.updated || 'unavailable';
 liveSpeedOn = !!store.get('aa-live-speeds');
+speedTier = ['std', 'fast', 'ultrafast'].includes(store.get('aa-speed-tier')) ? store.get('aa-speed-tier') : 'std';
 if (liveSpeedOn) loadLiveCache();
 applyPlans();
 drawPanel();

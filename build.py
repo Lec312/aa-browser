@@ -31,13 +31,24 @@ SNAPSHOT_URL = "https://raw.githubusercontent.com/adamholter/priors/data-live/da
 OR_MODELS_URL = "https://openrouter.ai/api/v1/models"
 OR_STATS_URL = "https://openrouter.ai/api/frontend/v1/stats"
 AA_PROVIDERS_URL = "https://artificialanalysis.ai/leaderboards/providers"
+SLOPALYTICS_URL = "https://slopalytics.com/data/t3-usage.json"
 WATCH_URLS = {
     "aa": "https://artificialanalysis.ai/models",
     "aa_providers": AA_PROVIDERS_URL,
     "epoch": EPOCH_URL + "eci_scores.csv",
     "epoch_cyber": EPOCH_URL + "cyber/eci_scores.csv",
     "arc": ARC_URL,
+    "priors": SNAPSHOT_URL,
+    "slopalytics": SLOPALYTICS_URL,
 }
+_SNAPSHOT_CACHE = None
+
+
+def priors_snapshot():
+    global _SNAPSHOT_CACHE
+    if _SNAPSHOT_CACHE is None:
+        _SNAPSHOT_CACHE = json.loads(gzip.decompress(download(SNAPSHOT_URL)))
+    return _SNAPSHOT_CACHE
 # Dashboards that re-publish other people's results: their copies give way to the original.
 AGGREGATORS = {"boggs": "Boggs", "benchmarkheaven": "BenchmarkHeaven"}
 # mypriors categories that measure serving rather than ability share one group.
@@ -352,7 +363,7 @@ def update_priors():
     data = load_js(OUT)
     rows = {r["slug"]: r for r in data["rows"]}
     prices = json.loads(download(PLANS_URL))
-    snapshot = json.loads(gzip.decompress(download(SNAPSHOT_URL)))
+    snapshot = priors_snapshot()
     columns, values = extra_benchmarks(snapshot, rows, [c for c in data["cols"] if c["f"] != "d"])
     fresh = {"cols": columns, **plan_data(prices, rows), "rows": dict(sorted(values.items()))}
     old = load_js(PRIORS_OUT)
@@ -912,6 +923,83 @@ def aa_providers_speeds():
     return by_rel
 
 
+HARNESS_NAMES = {
+    "claudeAgent": "Claude Code", "codex": "Codex", "antigravity": "Antigravity",
+    "cursor": "Cursor", "opencode": "OpenCode", "devin": "Devin", "grok": "Grok", "pi": "Pi",
+}
+NATIVE_HARNESS = {"Anthropic": "Claude Code", "OpenAI": "Codex", "Google": "Antigravity", "SpaceXAI": "Grok"}
+
+
+def slopalytics_speeds():
+    """Real trailing-14d subscription-harness effective tok/s and s/turn from Slopalytics / T3 Code."""
+    try:
+        data = json.loads(download(SLOPALYTICS_URL))
+    except (OSError, ValueError):
+        return {}
+    metrics = data.get("metrics") or []
+    days = sorted({m.get("day") for m in metrics if m.get("day")})[-14:]
+    if not days:
+        return {}
+    day_set = set(days)
+    agg = {}
+    for m in metrics:
+        if m.get("day") not in day_set:
+            continue
+        mod, har = m.get("model") or "", m.get("harness") or ""
+        if not mod or mod in ("Other models", "Unreported model", "Mixed models") or har not in HARNESS_NAMES:
+            continue
+        a = agg.setdefault((mod, HARNESS_NAMES[har]), [0, 0, 0, 0])
+        a[0] += m.get("terminal") or 0
+        a[1] += m.get("output") or 0
+        a[2] += m.get("durationMs") or 0
+        a[3] += m.get("timedTurns") or 0
+    by_tok = {}
+    for (mod, har), (turns, out, dur_ms, timed) in agg.items():
+        if turns < 30 or out <= 0 or dur_ms <= 0:
+            continue
+        eff = round(out / (dur_ms / 1000), 1)
+        if eff < 1.0:
+            continue
+        sec = round((dur_ms / 1000) / max(1, timed), 1)
+        norm_mod = f"claude {mod}" if re.match(r"^(opus|sonnet|haiku|fable)\b", mod, re.I) else mod
+        by_tok.setdefault(speed_tokens(norm_mod), []).append((har, turns, eff, sec))
+    return by_tok
+
+
+def priors_speed_tiers():
+    """Official Fast/Ultrafast/Flex speed multipliers and plan usage-burn rates from mypriors."""
+    try:
+        st = priors_snapshot().get("speedTiers") or {}
+    except (OSError, ValueError):
+        return {}, {}
+    by_tok = {}
+    for rate in st.get("rates") or []:
+        mid, tier = rate.get("modelId") or "", (rate.get("tier") or "").lower()
+        if not mid or not tier:
+            continue
+        by_tok.setdefault(speed_tokens(mid), {})[tier] = {
+            "priceMult": rate.get("priceMultiple"),
+            "speedMult": rate.get("speedMultiple"),
+            "src": rate.get("speedSource") or "",
+        }
+    plan_rates = {}
+    for pr in st.get("planRates") or []:
+        lab = LAB_NAMES.get(pr.get("labId"), pr.get("labId") or "").lower()
+        if lab == "openai":
+            creator = "OpenAI"
+        elif lab == "anthropic":
+            creator = "Anthropic"
+        else:
+            creator = pr.get("labId") or ""
+        tier = (pr.get("tier") or "").lower()
+        if creator and tier:
+            plan_rates.setdefault(creator, {})[tier] = {
+                "mult": pr.get("usageMultiple"),
+                "plan": pr.get("plan") or "",
+            }
+    return by_tok, plan_rates
+
+
 def speeds_age_hours(old):
     stamp = old.get("updated") or ""
     try:
@@ -922,7 +1010,7 @@ def speeds_age_hours(old):
 
 
 def update_speeds():
-    """Build speeds.js: 24h rolling OpenRouter speeds + AA Providers fastest host & tiers + fallbacks."""
+    """Build speeds.js: 24h OpenRouter + AA Providers + Slopalytics real sub speeds + mypriors speedTiers."""
     rows = load_js(OUT)["rows"]
     old = load_js(SPEEDS_OUT)
     old_rows = old.get("rows") or {}
@@ -943,6 +1031,8 @@ def update_speeds():
                     or_stats[ps] = st
 
     aa_prov = aa_providers_speeds()
+    slop = slopalytics_speeds()
+    mp_tiers, plan_rates = priors_speed_tiers()
     fam_sp = {}
     for r in rows:
         if isinstance(r.get("speed"), (int, float)):
@@ -972,7 +1062,41 @@ def update_speeds():
                 entry["fast"] = prov["fast"]
                 entry["host"] = prov["host"]
             if prov["tiers"]:
-                entry["tiers"] = prov["tiers"]
+                entry["tiers"] = {t: {"tps": v} for t, v in prov["tiers"].items()}
+        # Merge mypriors speedTiers (adds Claude Opus Fast, GPT Fast/Flex multipliers, and plan burn rates)
+        base_sp = r.get("speed") if isinstance(r.get("speed"), (int, float)) else entry.get("or")
+        tok = speed_tokens(r["model"])
+        mp_t = mp_tiers.get(tok) or mp_tiers.get(speed_tokens(r["family"]))
+        if mp_t:
+            tiers = entry.setdefault("tiers", {})
+            c_rates = plan_rates.get(r["creator"]) or {}
+            for tier, info in mp_t.items():
+                cur = tiers.setdefault(tier, {})
+                if "tps" not in cur and info.get("speedMult") and base_sp:
+                    cur["tps"] = round(base_sp * info["speedMult"], 1)
+                if info.get("priceMult"):
+                    cur["apiMult"] = info["priceMult"]
+                if pr := c_rates.get(tier):
+                    if pr.get("mult"):
+                        cur["planMult"] = pr["mult"]
+                    if pr.get("plan"):
+                        cur["plan"] = pr["plan"]
+                if "tps" not in cur:
+                    tiers.pop(tier, None)
+            if not tiers:
+                entry.pop("tiers", None)
+        # Merge Slopalytics real subscription-harness effective tok/s & s/turn
+        sl_list = slop.get(tok) or slop.get(speed_tokens(r["family"]))
+        if sl_list:
+            native = NATIVE_HARNESS.get(r["creator"])
+            ordered = sorted(sl_list, key=lambda x: (x[0] != native, -x[1]))
+            har, turns, eff, sec = ordered[0]
+            entry["subTps"] = eff
+            entry["subTurn"] = sec
+            entry["subHar"] = har
+            entry["subN"] = turns
+            if len(ordered) > 1:
+                entry["harnesses"] = {h: e for h, _, e, _ in ordered[:4]}
         if r.get("speed") is None and "or" not in entry and (sibs := fam_sp.get(r["model"])):
             entry["sib"] = round(statistics.median(sibs), 1)
         if entry:
@@ -989,7 +1113,9 @@ def update_speeds():
     SPEEDS_OUT.write_text(f"const SPEEDS = {body};\n", encoding="utf-8", newline="\n")
     with_or = sum("or" in v for v in fresh_rows.values())
     with_fast = sum("fast" in v for v in fresh_rows.values())
-    print(f"wrote speeds for {len(fresh_rows)} rows ({with_or} OpenRouter 24h, {with_fast} AA providers, fetched {len(unique_or)} OR models)")
+    with_sub = sum("subTps" in v for v in fresh_rows.values())
+    with_tiers = sum("tiers" in v for v in fresh_rows.values())
+    print(f"wrote speeds for {len(fresh_rows)} rows ({with_or} OpenRouter 24h, {with_fast} AA providers, {with_sub} Slopalytics sub, {with_tiers} speed-tiers, fetched {len(unique_or)} OR models)")
 
 
 def head_etag(url):

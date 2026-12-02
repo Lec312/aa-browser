@@ -1,6 +1,7 @@
-// BenchHub 5-minute release watcher for Cloudflare Workers (Free Tier, zero KV, <1 ms CPU/run).
-// Checks zero-body HEAD ETags on Artificial Analysis, Epoch AI & ARC Prize every 5 minutes
-// (288 runs/day out of 100,000 free/day = 0.29%) and triggers GitHub Actions immediately on change.
+// BenchHub 5-minute release & pricing watcher for Cloudflare Workers (Free Tier, zero KV, <1 ms CPU/run).
+// Checks zero-body HEAD ETags on Artificial Analysis, Epoch AI, ARC Prize, mypriors (sub plan prices
+// & speed tiers) and Slopalytics (real sub harness speeds) every 5 minutes (288 runs/day = 0.29% of
+// Cloudflare's 100k/day free tier) and triggers GitHub Actions immediately on any change.
 //
 // Required Worker Secret:
 //   GH_TOKEN  -> Fine-grained GitHub PAT with Actions: Read & write on Lec312/benchhub only
@@ -14,6 +15,8 @@ const WATCH = {
   epoch: 'https://epoch.ai/data/eci_scores.csv',
   epoch_cyber: 'https://epoch.ai/data/cyber/eci_scores.csv',
   arc: 'https://arcprize.org/leaderboard',
+  priors: 'https://raw.githubusercontent.com/adamholter/priors/data-live/data/snapshots/latest.json.gz',
+  slopalytics: 'https://slopalytics.com/data/t3-usage.json',
 };
 const UA = 'Mozilla/5.0 (compatible; benchhub-watcher)';
 
