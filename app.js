@@ -2991,7 +2991,8 @@ for (const [set, range, num, reset] of Object.values(DIALS)) {
 }
 // Browser-side live OpenRouter hourly speeds (CORS: *, zero API key, 20 min sessionStorage cache)
 const LIVE_TTL = 20 * 60e3, OR_STATS = 'https://openrouter.ai/api/frontend/v1/stats';
-const LIVE_RAW = 'https://raw.githubusercontent.com/Lec312/benchhub/data-live';
+const ghHost = location.hostname.match(/^([^.]+)\.github\.io$/i);
+const LIVE_RAW = `https://raw.githubusercontent.com/${ghHost ? `${ghHost[1]}/${location.pathname.split('/')[1] || 'benchhub'}` : 'Lec312/benchhub'}/data-live`;
 let liveAbort = null;
 function loadLiveCache() {
   try {
