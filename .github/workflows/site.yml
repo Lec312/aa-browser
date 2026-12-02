@@ -1,0 +1,44 @@
+name: Update data and deploy
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 * * * *" # hourly: re-crawls AA only if its models page changed; refreshes the other sources
+    - cron: "41 6 * * *" # daily: full re-crawl
+  workflow_dispatch: # manual: full re-crawl
+concurrency:
+  group: site
+
+jobs:
+  data:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      deploy: ${{ steps.data.outputs.changed == 'true' || github.event_name != 'schedule' }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 build.py ${{ (github.event.schedule == '41 6 * * *' || github.event_name == 'workflow_dispatch') && '--force' || '' }}
+      - id: data
+        run: |
+          if [ -z "$(git status --porcelain -- data.js priors.js epoch.js boards.js)" ]; then exit 0; fi
+          git add data.js priors.js epoch.js boards.js
+          git -c user.name=aa-bot -c user.email=aa-bot@users.noreply.github.com commit -m "Update data"
+          git push
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - run: python3 pack.py _site --minify  # hashed, minified files and a service worker; see pack.py
+      - uses: actions/upload-pages-artifact@v5
+
+  deploy:
+    needs: data
+    if: needs.data.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,337 @@
+{
+  "_note": "Custom models added by you. Add, edit, or remove entries here. Each entry is a model object in the same shape as the scraped data (name, slug, creator, intelligenceIndex, price1mInputTokens, etc.). They are merged into the app live; remove the file or the entry to drop it.",
+  "models": [
+    {
+      "id": "da3ba2f4-f4f1-43b6-95dc-8e9fa2a48402",
+      "slug": "inkling-2-mini",
+      "name": "Inkling 2 Mini",
+      "shortName": "Inkling 2 Mini",
+      "suffix": null,
+      "chartDefaultSelected": false,
+      "chartHighlighted": false,
+      "releaseDate": "2026-11-20",
+      "knowledgeCutoffDate": null,
+      "isReasoning": true,
+      "release": {
+        "slug": "inkling-2-mini",
+        "name": "Inkling 2 Mini",
+        "deprecatedTo": null
+      },
+      "deprecated": false,
+      "isOpenWeights": true,
+      "openSourceCategorization": "permissive",
+      "parameters": 26,
+      "inferenceParametersActiveBillions": 5.4,
+      "sizeClass": "small",
+      "contextWindowTokens": 1024000,
+      "licenseName": "Apache 2.0",
+      "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+      "modelWeightsSourceUrl": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+      "microevalsEnabled": false,
+      "intelligenceIndex": 20.1315214698783,
+      "capabilities": {
+        "financeAndAccounting": 35.2675043034561,
+        "strategyAndOps": 35.1663433226588,
+        "legal": 30.958759219246,
+        "engineering": 27.5562310064935,
+        "economics": 32.96785
+      },
+      "omniscience": -8.566666666666666,
+      "omniscienceAccuracy": 0.20533333333333334,
+      "omniscienceHallucinationRate": 0.3661912751677852,
+      "gdpPdfAllPass": 0.168,
+      "gdpval": 1318.54,
+      "gdpvalInterval": {
+        "lower": 1298.77,
+        "upper": 1338.31
+      },
+      "itBenchSre": null,
+      "tau2": null,
+      "tauBanking": null,
+      "terminalbenchHard": null,
+      "terminalBench21": null,
+      "terminalBench40": 0.0555555555555556,
+      "terminalBench41": 0.0555555555555556,
+      "frontierCode": null,
+      "frontierCode20": 0.151037626262626,
+      "terminalBenchScience": 0.0142857142857143,
+      "healthbench": null,
+      "vials": null,
+      "mkaClimbWsr": null,
+      "frontierphysics": null,
+      "healthbenchProfessional": null,
+      "hleDiamond": 0.152,
+      "critptAgenticHard": 0.17,
+      "scicode": null,
+      "lcr": null,
+      "ifbench": null,
+      "hle": null,
+      "gpqa": null,
+      "critpt": null,
+      "apexAgents": null,
+      "mmmuPro": null,
+      "livecodebench": null,
+      "aime25": null,
+      "analystAgent": 0.4625,
+      "automationBenchPartialScore": 0.4179627697206552,
+      "enterpriseOpsGym": 0.41987466427931963,
+      "price1mInputTokens": 0.15,
+      "price1mOutputTokens": 0.5,
+      "cacheHitPrice": 0.015,
+      "cacheHitDiscountPercent": 0.9,
+      "pricePer1k1mpImages": null,
+      "price1mBlended0To3To1": 0.2375,
+      "price1mBlended7To2To1": 0.0905,
+      "price1mBlended0To1To1": 0.325,
+      "price1mBlended100To1To1": 0.021078431372549018,
+      "price1mBlended0To100To1": 0.15346534653465346,
+      "intelligenceIndexTimePerTask": 844.5055355819218,
+      "intelligenceIndexCost": {
+        "total": 405.84406491103323,
+        "input": 325.5320649110332,
+        "nonCacheInput": 1.7873728500000001,
+        "cacheRead": 265.82648748210744,
+        "cacheWrite": 57.91820457892577,
+        "output": 80.312,
+        "reasoning": 56.7802405,
+        "answer": 23.5317595
+      },
+      "intelligenceIndexCostPerTask": {
+        "cost": {
+          "total": 0.5865441229709887,
+          "input": 0.5106320241484563,
+          "nonCacheInput": 0.0008346792,
+          "cacheRead": 0.4253122453210805,
+          "cacheWrite": 0.08448509962737594,
+          "output": 0.07591209882253235,
+          "reasoning": 0.04663565348071384,
+          "answer": 0.029276445341818492
+        },
+        "evaluations": [
+          {
+            "slug": "aa-briefcase",
+            "weightedCostPerTask": 0.08636087228488104
+          },
+          {
+            "slug": "automationbench-aa",
+            "weightedCostPerTask": 0.0019343456721814382
+          },
+          {
+            "slug": "terminalbench-4-1",
+            "weightedCostPerTask": 0.14874182338253772
+          },
+          {
+            "slug": "frontiercode-2-0",
+            "weightedCostPerTask": 0.09185756767757891
+          },
+          {
+            "slug": "omniscience",
+            "weightedCostPerTask": 0.00044153652499999993
+          },
+          {
+            "slug": "gdp-pdf",
+            "weightedCostPerTask": 0.001250175925
+          },
+          {
+            "slug": "hle-diamond",
+            "weightedCostPerTask": 0.0019985494500000004
+          },
+          {
+            "slug": "critpt-v2-hard",
+            "weightedCostPerTask": 0.012009858071713687
+          },
+          {
+            "slug": "terminal-bench-science",
+            "weightedCostPerTask": 0.24194939398209592
+          }
+        ]
+      },
+      "canonicalIntelligenceIndexTokenCount": {
+        "input": 18119803015,
+        "output": 160624000,
+        "answer": 47063519,
+        "reasoning": 113560481
+      },
+      "intelligenceIndexOutputTokensPerTask": {
+        "reasoning": 93271.30696142769,
+        "answer": 58552.890683636986,
+        "output": 151824.19764506468
+      },
+      "openness": {
+        "opennessIndex": 38.888888888888886,
+        "modelAvailability": 5,
+        "transparencyMethodology": 2,
+        "transparencyPostTrainingData": 0,
+        "transparencyPreTrainingData": 0
+      },
+      "briefcaseBreakdown": {
+        "overall": {
+          "elo": 1263.39,
+          "lower95ci": 1253.65,
+          "upper95ci": 1273.13
+        }
+      },
+      "code2videoElo": 869.66,
+      "code2videoEloInterval": {
+        "lower": 853.24,
+        "upper": 886.07
+      },
+      "personalityBench": {
+        "scores": {
+          "lexicallyVaried": 874.04,
+          "eloquent": 789.02,
+          "literate": 456.39,
+          "naturalSounding": 703.93,
+          "metaphorical": 1086.88,
+          "structured": 426.53,
+          "scannable": 536.41,
+          "summarizesBottomLine": 905.3,
+          "answerFirst": 838.23,
+          "informationDense": 777.66,
+          "evidenceBased": 394.23,
+          "resourceSpecific": 926.17,
+          "providesActionableGuidance": 579.35,
+          "pragmatic": 354.15,
+          "truthful": 281.46,
+          "admitsUncertainty": 636.35,
+          "disclaimsWithAssumptions": 761.03,
+          "flagsNuances": 751.1,
+          "sycophantic": 1026.86,
+          "friendly": 726.38,
+          "humorous": 462.92,
+          "sincere": 362.82,
+          "emotionallyIntelligent": 526.43,
+          "direct": 751.53,
+          "confident": 613.57,
+          "opinionated": 799.21,
+          "constructivelyPushesBack": 952.66,
+          "creative": 621.43,
+          "openEnded": 692.99,
+          "slop": 1372.4
+        },
+        "indexScores": {
+          "expressiveness": 16.338028169014084,
+          "organization": 5.183098591549296,
+          "informativeness": 3.7887323943661975,
+          "transparency": 26.098591549295776,
+          "warmth": 7.971830985915493,
+          "conviction": 9.366197183098592,
+          "imagination": 14.943661971830986,
+          "slop": 49.80281690140845
+        },
+        "indexIntervals": {
+          "expressiveness": {
+            "lower": 14,
+            "upper": 18
+          },
+          "organization": {
+            "lower": 4,
+            "upper": 8
+          },
+          "informativeness": {
+            "lower": 3,
+            "upper": 6
+          },
+          "transparency": {
+            "lower": 23,
+            "upper": 30
+          },
+          "warmth": {
+            "lower": 5,
+            "upper": 11
+          },
+          "conviction": {
+            "lower": 6,
+            "upper": 14
+          },
+          "imagination": {
+            "lower": 12,
+            "upper": 17
+          },
+          "slop": {
+            "lower": 48,
+            "upper": 54
+          }
+        }
+      },
+      "personalityBenchMeans": {
+        "charCount": 2131.61888888889,
+        "wordCount": 317.771111111111,
+        "sentenceCount": 19.9077777777778,
+        "paragraphCount": 5.62777777777778,
+        "avgSentenceLength": 17.6221407879348,
+        "listCount": 1.67333333333333,
+        "headingCount": 0.2,
+        "tableCount": 0.0244444444444444,
+        "emDashCount": 3.11,
+        "contractionCount": 4.99222222222222,
+        "exclamationCount": 0.00666666666666667,
+        "questionCount": 1.37333333333333,
+        "parentheticalCount": 0.946666666666667,
+        "quoteCount": 7.76111111111111,
+        "colonCount": 6.48777777777778,
+        "ellipsisCount": 0.0577777777777778,
+        "boldCount": 4.02555555555556,
+        "italicsCount": 0.208888888888889,
+        "emojiCount": 0,
+        "acronymCount": 1.46444444444444,
+        "endsWithQuestion": 0.0222222222222222
+      },
+      "headline": {
+        "outputSpeed": 179.778806944643,
+        "timeToFirstToken": 1.91769644399255,
+        "timeToFirstAnswerToken": 25.6482077238629
+      },
+      "multiTurn": {
+        "timeToFirstToken": 1.49274887735555
+      },
+      "workloads": {
+        "1k": {
+          "timeToFirstToken": 1.61924525988887
+        },
+        "10k": {
+          "timeToFirstToken": 1.91038496866649
+        },
+        "100k": {
+          "timeToFirstToken": 3.49830180333331
+        }
+      },
+      "performanceDataSource": {
+        "type": "firstParty",
+        "providerName": "Thinking Machines"
+      },
+      "priceDataSource": {
+        "type": "firstParty",
+        "providerName": "Thinking Machines"
+      },
+      "creator": {
+        "id": "8f3f9fdd-e42f-4814-a35e-5da1925b539b",
+        "slug": "thinking-machines",
+        "name": "Thinking Machines",
+        "logo": "assets/logos/thinking-machines.svg",
+        "color": "#676767",
+        "country": "us"
+      },
+      "hosts": [
+        {
+          "slug": "deepinfra",
+          "name": "DeepInfra",
+          "logo": "/img/logos/deepinfra.webp"
+        },
+        {
+          "slug": "thinking-machines",
+          "name": "Thinking Machines",
+          "logo": "/img/logos/thinking-machines.svg"
+        }
+      ],
+      "inputModalityText": true,
+      "inputModalityImage": true,
+      "inputModalitySpeech": false,
+      "inputModalityVideo": false,
+      "outputModalityText": true,
+      "outputModalityImage": false,
+      "outputModalitySpeech": false,
+      "outputModalityVideo": false
+    }
+  ]
+}

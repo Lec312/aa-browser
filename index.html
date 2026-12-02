@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="description" content="Compare AI models by benchmark score and cost: Artificial Analysis, subscription prices, Epoch AI and more, as charts you can filter.">
+<meta name="theme-color" content="#1c66c9">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2016%2016'%3E%3Crect%20width='16'%20height='16'%20rx='3.5'%20fill='%231c66c9'/%3E%3Ccircle%20cx='4.5'%20cy='11.5'%20r='1.7'%20fill='%23fff'/%3E%3Ccircle%20cx='8'%20cy='7.5'%20r='1.7'%20fill='%23fff'/%3E%3Ccircle%20cx='11.5'%20cy='4.5'%20r='1.7'%20fill='%23fff'/%3E%3C/svg%3E">
+<title>BenchHub</title>
+<style>
+:root { --fast: calc(40ms / var(--speed, 1)); --move: calc(180ms / var(--speed, 1)); --ease: cubic-bezier(.16, .84, .24, 1); color-scheme: light dark; --accent: light-dark(#1c66c9, #5b9ff0); --line: light-dark(#e4e4e7, #29292e); --edge: light-dark(#cbcbd2, #404049); --grid: light-dark(#ececef, #222226); --dim: light-dark(#62626a, #9c9ca6); --hover: light-dark(#efeff2, #24242a) }
+/* one screen: the page itself never scrolls */
+html, body { height: 100%; margin: 0; overflow: hidden }
+body { font: 12.5px/1.4 system-ui, sans-serif }
+#app { position: fixed; inset: 0; display: flex; flex-direction: column; overflow: clip }
+[hidden] { display: none !important }
+button, input, select { font: inherit; color: inherit }
+input, select { background: Canvas; border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px }
+/* every control answers the pointer in 66 ms, four frames of a 60 Hz screen: a tint, and for standalone controls a 1 px lift (only colour, shadow and translate move, so nothing ever resizes) */
+.b { all: unset; box-sizing: border-box; cursor: pointer; padding: 1px 6px; border-radius: 4px; white-space: nowrap; transition: background-color var(--fast), border-color var(--fast), color var(--fast), box-shadow var(--fast), translate var(--fast) }
+.b:hover, .b[aria-pressed="true"], .b.on { background: var(--hover) }
+.b:active { translate: 0 0 !important; box-shadow: none !important }
+input { transition: border-color var(--fast), box-shadow var(--fast) }
+input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent) }
+/* a scroller's ends fade where it has more; the script sets --f0 and --f1 to 0 at an end */
+.fy { mask-image: linear-gradient(to bottom, transparent, #000 var(--f0, 0px), #000 calc(100% - var(--f1, 0px)), transparent) }
+.fy-b { mask-image: linear-gradient(to bottom, #000 calc(100% - var(--f1, 0px)), transparent) }
+.fx { mask-image: linear-gradient(to right, transparent, #000 var(--f0, 0px), #000 calc(100% - var(--f1, 0px)), transparent) }
+.b:focus-visible, .sort:focus-visible, .drop:focus-visible, .pin:focus-visible, .tile:focus-visible { outline: 2px solid Highlight }
+a { color: inherit; text-decoration: none }
+a:hover { text-decoration: underline }
+small { color: var(--dim); font-weight: 400 }
+i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px }
+
+/* large chart: its controls sit in the margins, over nothing */
+.featured { position: relative; flex: 1 1 0; min-height: 0 }
+.featured.peek .axis { border-color: var(--accent); color: var(--accent) }
+.featured.peek::after { content: "Preview · click to keep"; position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); padding: 2px 10px; border: 1px solid var(--accent); border-radius: 20px; background: Canvas; color: var(--accent); font-size: 11.5px; white-space: nowrap; pointer-events: none; opacity: 0; animation: peek-hint 1.8s var(--ease) both }
+/* a hint, not a label: it shows once as a preview starts (1.8 s) and is gone, so it is never on screen while you look at the chart. With Animations
+   off there is no animation and so no hint */
+@keyframes peek-hint { 0% { opacity: 0; translate: 0 5px } 16%, 62% { opacity: 1; translate: 0 0 } 100% { opacity: 0; translate: 0 0 } }
+#plot { position: absolute; inset: 0; cursor: crosshair; user-select: none; touch-action: pan-y }
+#zoombox { position: absolute; pointer-events: none; border: 1px solid Highlight; background: color-mix(in srgb, Highlight 15%, transparent) }
+.hud { position: absolute; left: 6px; right: 8px; display: flex; align-items: center; gap: 6px; pointer-events: none }
+.hud > * { pointer-events: auto }
+#hudtop { top: 4px }
+#hudbottom { bottom: 2px; flex-wrap: wrap }
+#zoomhint { position: absolute; left: 50%; translate: -50% 0; font-size: 11px; color: var(--dim); opacity: .55; white-space: nowrap; pointer-events: none; user-select: none; transition: opacity var(--move, 180ms) }
+#zoomhint[hidden] { display: none }
+/* what can be clicked looks it: boxed pickers, joined segments */
+.axis, .boxed { border: 1px solid var(--line); background: Canvas }
+.axis { border-color: var(--edge); font-weight: 600; font-size: 13px }
+.axis::before { content: attr(data-lead); margin-right: 7px; color: var(--accent); font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase }
+.axis::after { content: " ▾"; color: var(--dim) }
+.axis:hover, .boxed:hover, #cluster .b:hover { translate: 0 -1px; box-shadow: 0 2px 6px #0002 }
+.axis:hover { border-color: var(--dim) }
+/* nothing moves when the data changes: what varies has a fixed width or a reserved place */
+#ybtn, #xbtn, #subbar [data-act="bx"] { position: relative; flex: none; width: clamp(180px, 19vw, 250px); padding-right: 20px; overflow: hidden; text-overflow: ellipsis; text-align: left }
+#ybtn::after, #xbtn::after, #subbar [data-act="bx"]::after { content: "▾"; position: absolute; right: 6px; top: 50%; translate: 0 -50%; color: var(--dim) }
+.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: Canvas }
+.seg:empty { display: none }
+#viewpop .dial { display: block; padding: 4px 8px 6px }
+.dial .top { display: flex; align-items: center; gap: 6px }
+.dial .top > span { flex: 1 }
+.dial input[type=number] { width: 4.6em; box-sizing: border-box; padding: 1px 4px; font: inherit; font-variant-numeric: tabular-nums; text-align: right; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 4px }
+.dial input[type=number]::-webkit-inner-spin-button { display: none }
+.dial .b.reset { color: var(--dim); border: 1px solid var(--line); padding: 1px 7px }
+.dial .b.reset:hover:not(:disabled) { color: inherit; background: var(--hover) }
+.dial .b.reset:disabled { opacity: .35; cursor: default }
+.dial input[type=range] { display: block; width: 100%; box-sizing: border-box; height: 22px; margin: 4px 0 0; accent-color: var(--accent); cursor: pointer }
+.seg .b { border-radius: 0; color: var(--dim) }
+.seg .b + .b { border-left: 1px solid var(--line) }
+.seg .b:hover, .seg .b[aria-pressed="true"] { color: CanvasText; background: var(--hover) }
+.seg .b:disabled { opacity: .35; cursor: default; color: var(--dim); background: none }
+/* lin | log | toe: one setting for every chart, so it is loud about which is on. Under each a 2 px strip of how that scale spreads
+   this axis (--ramp, from the chart): flat for lin, darker where log squeezes the data, and for toe a bump: faint at both ends, darkest in the middle. It sits in the button's own padding, so nothing moves. */
+.scale { flex: none; flex-wrap: nowrap; border-color: var(--accent) }
+.scale .b { position: relative; width: 3.3em; text-align: center; font-size: 11.5px; font-weight: 700; text-transform: uppercase; color: CanvasText }
+/* the live strip: how the scale on each axis stretches the chart now, a hairline frame right on the plot's edges (--pl, --pt, --pw, --ph are the
+   plot rectangle, set from the drawing): the horizontal axis's along the top and the bottom, the vertical one's down the sides, which the
+   horizontal ones cover the corners of, so the frame is whole. In the page's own ink (white on dark, black on light), the one colour no lab's dots use, and as thin as --hair (2 px at 1080p, set in app.js). */
+.stretch { position: absolute; z-index: 1; pointer-events: none; color: CanvasText; background: var(--ramp, none) }
+.stretch.x { left: var(--pl, 50px); width: var(--pw, 0); height: var(--hair, 2px) }
+#stx0 { top: var(--pt, 0) } #stx1 { top: calc(var(--pt, 0px) + var(--ph, 0px) - var(--hair, 2px)) }
+.stretch.y { top: calc(var(--pt, 0px) + var(--hair, 2px)); height: calc(var(--ph, 0px) - 2 * var(--hair, 2px)); width: var(--hair, 2px) }
+#sty0 { left: var(--pl, 0) } #sty1 { left: calc(var(--pl, 0px) + var(--pw, 0px) - var(--hair, 2px)) }
+.featured[data-bars] .stretch { display: none }
+.scale .b::after { content: ""; position: absolute; left: 4px; right: 4px; bottom: 1px; height: var(--hair, 2px); background: var(--ramp, none); pointer-events: none }
+.scale .b + .b { border-left-color: var(--accent) }
+.scale .b[aria-pressed="true"] { background: var(--accent); color: Canvas }
+/* the strip of the scale that is on keeps the track and the ink it has on the others, not the accent fill and the button's own dark ink, which hid it */
+.scale .b[aria-pressed="true"]::after { color: CanvasText; background: var(--ramp, none), Canvas }
+.scale.stuck .b[aria-pressed="true"] { background: var(--hover); color: var(--dim); text-decoration: line-through }
+/* A segmented switch that is also a slider (lin | log | toe, Sub | Both | API): the buttons keep their look and take clicks, arrow keys and
+   taps as before, and a thumb under the one that is on slides to the next, and can be dragged along (app.js). The thumb is the group's own ::before,
+   one equal column wide and moved by --i, which :has() reads off whichever button is pressed, so nothing else has to keep it in step. */
+.slide { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; --n: 3; --i: 0; user-select: none }
+.slide::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% / var(--n)); background: var(--thumb, var(--accent)); translate: calc(var(--i) * 100%) 0;
+  transition: translate calc(var(--move, 180ms) * 0.9) cubic-bezier(.3, .7, .2, 1), background-color var(--fast, 40ms); pointer-events: none }
+.slide:has(.b:nth-child(2)[aria-pressed="true"]) { --i: 1 }
+.slide:has(.b:nth-child(3)[aria-pressed="true"]) { --i: 2 }
+.slide .b { position: relative; z-index: 1 }
+.slide .b[aria-pressed="true"], .slide .b[aria-pressed="true"]:hover, #cluster #apiseg.slide .b[aria-pressed="true"] { background: transparent }
+.scale.slide.stuck { --thumb: var(--hover) }
+/* Dots | Vertical | Expanded: filled with a line under the one on, so it never reads as the LIN | LOG pair beside it */
+.kind { flex: none; flex-wrap: nowrap }
+.kind .b { padding: 1px 9px; color: var(--dim) }
+.kind .b[aria-pressed="true"] { color: CanvasText; background: color-mix(in srgb, var(--accent) 20%, transparent); box-shadow: inset 0 -2px var(--accent) }
+#stepper small { flex: none; width: 4.4em; font-size: 11px; text-align: center; font-variant-numeric: tabular-nums }
+#nothing { position: absolute; top: 45%; left: 0; right: 0; text-align: center }
+#legend { flex: 1; display: flex; flex-wrap: wrap; align-content: flex-start; height: 20px; min-width: 0; overflow: hidden; margin: 0 8px; color: var(--dim); pointer-events: auto }
+#legend .on { color: CanvasText }
+#legend .out { opacity: .45 }
+#legend .struck { text-decoration: line-through }
+#hudtop:has(> #legend.compared) { flex-wrap: wrap }
+#legend.compared { order: 1; flex-basis: 100%; height: auto; max-height: 56px; margin: 1px 2px 0; color: CanvasText }
+#cluster { display: flex; align-items: center; gap: 4px; font-weight: 400 }
+#cluster .b { border: 1px solid var(--line); background: Canvas; text-align: center }
+#filters { width: 5.6em }
+/* the plan price: a small button with the price on it, so it reads as a figure, filled when a price is picked */
+#tierbtn { min-width: 3.9em; font-weight: 700; font-variant-numeric: tabular-nums; padding: 2px 6px }
+#cluster #tierbtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: Canvas }
+#apiseg { flex: none; border-color: var(--edge) }
+#apiseg .b { border: 0; font-weight: 600; padding-inline: 7px }
+#apiseg .b + .b { border-left: 1px solid var(--edge) }
+#cluster #apiseg .b[aria-pressed="true"] { background: var(--accent); color: Canvas }
+#cluster .b[aria-pressed="true"] { background: var(--hover); border-color: var(--dim) }
+#cluster .b { border-color: var(--edge) }
+#viewmenu { width: 5.6em }
+#viewmenu::after { content: " ▾"; color: var(--dim) }
+#slot { margin-left: auto }
+#cluster > *, #pinchip { flex: none; white-space: nowrap }
+#morecreators { min-width: 0; overflow: hidden }
+#q { width: 11em; border-color: var(--edge) }
+@media (max-width: 1150px) { #q { width: 8em } }
+#count { width: 4ch; text-align: right; font-variant-numeric: tabular-nums }
+.push { margin-left: auto }
+/* what the large chart leaves out, said over its lower right corner, with the way back */
+#notes { position: absolute; right: 18px; bottom: 56px; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; max-width: calc(100% - 70px); font-size: 11.5px; pointer-events: none }
+#notes > * { pointer-events: auto }
+#trimnote, #apinote { padding: 0 6px; border: 1px dashed var(--line); border-radius: 4px; background: Canvas; color: var(--dim); cursor: help }
+#apinote { font: inherit; cursor: pointer }  /* the legend is also the API prices switch */
+#apinote:hover { color: CanvasText; border-color: var(--dim) }
+#apinote[aria-pressed="true"] { text-decoration: line-through; opacity: .75 }  /* API prices are off */
+#apinote .ring { vertical-align: -2px; margin-right: 3px }
+#xgroup { display: flex; align-items: center; gap: 3px; margin-left: auto }
+
+/* a chart is one canvas, drawn by paint.js; the only SVG left is the mark beside a name (a glyph): filled with its
+   lab's colour or a ring of it, and a stretch of its effort line */
+.plot canvas { display: block }
+svg.glyph { display: inline-block; margin-right: 4px; vertical-align: -2px; overflow: visible }
+svg .dot { fill: var(--c); stroke: Canvas; stroke-width: 1.2; stroke-linejoin: round }
+svg .dot.hollow { fill: Canvas; stroke: var(--c); stroke-width: 1.6 }
+svg .effort { fill: none; stroke-opacity: .75; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round }
+
+/* bar mode: every model a bar, best first, sorted by the vertical metric. The name, the score and the horizontal
+   figure sit together at the left of the row, over a bar that runs the whole row's width, so the eye reads one
+   cluster and compares lengths along the bars' ends instead of travelling between a name, a bar and a number */
+#bars { scrollbar-color: var(--edge) transparent; position: absolute; left: 0; right: 0; top: var(--bt, 40px); bottom: var(--bb, 34px); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 0; --name: clamp(150px, 21%, 260px); font-size: 11.5px }
+#bars > canvas.bar-canvas { position: sticky; top: 0; left: 0; display: block; pointer-events: none; z-index: 0 }
+#bars > .bar-sizer { position: absolute; top: 0; left: 0; pointer-events: none }
+#barhead { position: sticky; top: 0; left: 0; z-index: 2; display: grid; grid-template-columns: var(--name) 14px 70px 78px minmax(0, 1fr); align-items: center; column-gap: 4px; height: 18px; margin-bottom: -18px; padding: 0 12px 0 14px; background: Canvas; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 10.5px }
+#barhead[hidden] { display: none }
+#barhead span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#barhead span:first-child { padding-left: 8px }
+#barhead .r { text-align: right }
+#barhead small { font-size: inherit }
+#bars[data-vert]:not([hidden]) { display: block; overflow: auto hidden; padding: 0; mask-image: none; scrollbar-width: none }
+#barcap { position: absolute; left: 14px; z-index: 2; top: var(--ct, 0); max-width: 40%; padding: 1px 7px; border-radius: 9px; background: color-mix(in srgb, Canvas 82%, transparent); color: var(--dim); font-size: 12.5px; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+/* the rail: the whole list as a skyline of its bars, and the window of it on screen; drag the window, or click the skyline to glide there */
+#rail { position: absolute; left: 12px; right: 12px; bottom: var(--rb, 0); height: 22px; z-index: 2; border-radius: 6px; overflow: hidden; cursor: pointer; touch-action: none;
+  background: color-mix(in srgb, var(--line) 60%, transparent); transition: background-color var(--fast) }
+#rail:hover, #rail.drag { background: color-mix(in srgb, var(--line) 100%, transparent) }
+#rail canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .8; pointer-events: none }
+#railthumb { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 6px; cursor: grab; box-shadow: inset 0 0 0 1.5px var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); transition: background-color var(--fast) }
+#rail:hover #railthumb { background: color-mix(in srgb, var(--accent) 24%, transparent) }
+#rail.drag, #rail.drag #railthumb { cursor: grabbing }
+
+/* the dock: a strip of the grid, or a layer risen over the lower screen with the grid or the table.
+   The large chart redraws to fit above it, so it is always whole. */
+#dock { position: relative; flex: none; display: flex; flex-direction: column; min-height: 0; background: Canvas; border-top: 1px solid var(--line) }
+#app:not([data-sheet="strip"]) #dock { height: calc(var(--split) * 100dvh); box-shadow: 0 -8px 28px #0005; animation: rise var(--move) var(--ease) }
+@keyframes rise { from { translate: 0 24px; opacity: .4 } }
+[data-sheet="strip"] #grip, #app[data-deck] #grip { display: none }  /* the one row has nothing to resize: only the All charts button raises the grid */
+#grip { position: absolute; top: -5px; left: 35%; right: 35%; height: 9px; z-index: 4; cursor: ns-resize; touch-action: none }
+#grip::after { content: ""; position: absolute; left: 50%; top: 3px; width: 44px; height: 4px; margin-left: -22px; border-radius: 2px; background: light-dark(#c4c4cc, #4a4a54); transition: width var(--fast), margin var(--fast), background var(--fast) }
+#grip:hover::after { width: 90px; margin-left: -45px; background: var(--accent) }
+/* the dock is two single lines: the category rail with its search and the All charts button, then (raised) what the grid is charted against */
+#gridbar { flex: none; color: var(--dim); border-bottom: 1px solid var(--line) }
+#gridbar > div { display: flex; align-items: center; gap: 6px; padding: 3px 8px 2px; min-width: 0 }
+#tabs { display: flex; flex: 1; gap: 1px; min-width: 0; overflow-x: auto; scrollbar-width: none }
+#tabs .b { flex: none; padding: 2px 6px }
+#tabs [aria-pressed="true"] { color: CanvasText; box-shadow: inset 0 -2px var(--accent) }  /* not bold: that would push the later tabs along */
+/* the benchmark search is a magnifier until it is used, so the rail keeps its room */
+#bfind { flex: none; box-sizing: border-box; width: 2.2em; height: 22px; padding: 1px 6px 1px 26px; cursor: pointer; border-color: var(--edge);
+  background: Canvas url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%239c9ca6' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='6.5' cy='6.5' r='4.5'/%3E%3Cpath d='M10 10l4 4'/%3E%3C/svg%3E") no-repeat 7px 50% / 13px;
+  transition: width var(--fast), border-color var(--fast), box-shadow var(--fast) }
+#bfind::placeholder { opacity: 0 }
+#bfind:focus, #bfind:not(:placeholder-shown) { width: 11em; cursor: text }
+#bfind:focus::placeholder { opacity: 1 }
+#expandbtn { flex: none; width: 7.2em; text-align: center; color: CanvasText }
+#gridbar > #subbar { gap: 6px; padding: 4px 8px 3px; border-top: 1px solid var(--line); overflow-x: auto; scrollbar-width: none }
+#subbar > * { flex: none }
+/* in the row under the tabs, what can be clicked has an outline: filled is on the grid, tinted is on, dashed adds */
+#subbar .b, #subbar .chip { border: 1px solid var(--edge); border-radius: 5px; padding: 0 7px; line-height: 18px }
+#subbar .b:hover { border-color: var(--dim); color: CanvasText }
+#subbar .b[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 24%, transparent); color: CanvasText }
+#subbar .add { border-style: dashed }
+#subbar .chip { position: static; display: inline-flex; align-items: center; margin: 0; padding-right: 2px; background: var(--hover) }
+#subbar .chip .b { position: static; width: 16px; height: 16px; padding: 0; line-height: 15px; text-align: center; border: 0; border-radius: 50%; background: none }
+#subbar .chip .b:hover { background: var(--line) }
+.axes { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px }
+.axes > b { margin-right: 2px; color: var(--accent); font-size: 11px; letter-spacing: .06em; text-transform: uppercase }
+#subbar .b[data-act="bx"] { vertical-align: bottom; width: 15em; padding-right: 20px; color: CanvasText }
+#subbar .b[data-act="bx"].other { width: auto; max-width: 15em; color: var(--dim) }
+#subbar .b[data-act="bx"].other[aria-pressed="true"] { color: CanvasText }
+#subbar .seg { border-color: var(--edge) }
+#subbar .seg .b { border: 0; border-radius: 0 }
+#subbar .seg .b + .b { border-left: 1px solid var(--edge) }
+.sep { align-self: stretch; margin: 3px 4px; border-left: 1px solid var(--line) }
+#sparse { margin: 0; padding: 6px 8px }
+#sparse:empty { display: none }
+.chip { color: CanvasText; margin-left: 6px; white-space: nowrap }
+.chip button { visibility: hidden; padding: 0 3px }
+.chip:hover button, .chip button:focus-visible { visibility: visible }
+.chip.absent { opacity: .45 }
+#shelf { min-height: 0; scrollbar-width: thin }
+#shelf.moving { filter: url(#shelfblur) }  /* motion blur of the strip while it scrolls fast (app.js, blurShelf) */
+#tiles { display: grid }
+.tile { position: relative; overflow: hidden; min-width: 0; box-shadow: 0 0 0 .5px var(--line); cursor: pointer; transition: background-color var(--fast), box-shadow var(--fast) }
+.tile:hover { background: color-mix(in srgb, var(--hover) 45%, transparent); box-shadow: inset 0 0 0 1px var(--accent) }
+.tile.far { content-visibility: auto }  /* well away from the window (farWatcher in app.js): its canvas is not a layer to commit */
+.tile::after { content: "⤢"; position: absolute; top: 2px; right: 6px; color: var(--accent); opacity: 0; transition: opacity var(--fast); pointer-events: none }
+.tile:hover::after, .tile:focus-visible::after { opacity: 1 }
+.tile canvas { animation: appear var(--move) var(--ease) }
+@keyframes appear { from { opacity: 0 } }
+.tile.on { box-shadow: inset 0 0 0 2px var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent) }  /* the chart that is large: boxed */
+#tiles h3 { grid-row: 1 / -1; margin: 0; overflow: hidden; writing-mode: vertical-rl; rotate: 180deg; white-space: nowrap; line-height: 26px; text-align: center; font-size: 11.5px; font-weight: 600; box-shadow: 0 0 0 .5px var(--line) }
+.tile > b[title] { pointer-events: auto; text-decoration: underline dotted var(--dim); text-underline-offset: 3px }
+.tile > b { position: absolute; top: 3px; left: 8px; right: 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; font-size: 11.5px; pointer-events: none; color: CanvasText }
+.tile .plot { height: 100% }
+/* the strip is one row, moved by the wheel or its arrows, with no scrollbar */
+[data-sheet="strip"] #shelf { height: clamp(104px, 18dvh, 176px); overflow: auto hidden; scrollbar-width: none }
+[data-sheet="strip"] #tiles { grid-auto-flow: column; grid-auto-columns: minmax(124px, 1fr); height: 100% }
+[data-sheet="strip"] .tile > b { left: 5px; right: 5px; font-size: 10.5px }
+[data-sheet="strip"] :is(#subbar, #sparse) { display: none }
+/* raised, the grid is as many rows as fit and runs on sideways: it never scrolls up or down */
+#app[data-sheet="grid"] #dock { min-height: min(calc(var(--head, 100px) + 176px), calc(100dvh - 220px)) }  /* always room for a readable row */
+[data-sheet="grid"] #shelf { flex: 1; display: flex; overflow: auto hidden }
+[data-sheet="grid"] #tiles { flex: none }
+[data-sheet="grid"] #sparse:not(:empty) { flex: none; display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--lines), 21px); grid-auto-columns: max-content; justify-items: start; align-content: start; column-gap: 14px; margin: 0; padding: 6px 12px; white-space: nowrap }
+.more { position: absolute; bottom: 0; height: clamp(104px, 18dvh, 176px); width: 22px; z-index: 2; padding: 0; border: 0; cursor: pointer; font-size: 18px; color: CanvasText }
+#lessbtn { left: 0; background: linear-gradient(to right, Canvas 35%, transparent) }
+#morebtn { right: 0; background: linear-gradient(to left, Canvas 35%, transparent) }
+#sheet { display: none; overflow-anchor: none }
+.pad td { padding: 0; border: 0; background: none; pointer-events: none }
+tbody tr.pad:hover td { background: none }
+[data-sheet="table"] :is(#shelf, #subbar) { display: none }
+[data-sheet="table"] #sheet { display: block; flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin }
+
+/* table */
+table { border-collapse: separate; border-spacing: 0; min-width: 100%; table-layout: fixed; font-variant-numeric: tabular-nums }
+th, td { padding: 3px 9px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); background: Canvas }
+th { position: sticky; top: 0; z-index: 1; color: var(--dim) }
+tr > :first-child { position: sticky; left: 0; text-align: left }
+th:first-child { z-index: 2 }
+tr > .t { text-align: left }
+tbody tr:hover td { background: var(--hover) }
+/* reading down a column: the row under the pointer gets a bar at its name and full ink, the rest step back a little */
+tbody tr:hover td:first-child { box-shadow: inset 3px 0 var(--accent) }
+tbody:hover tr:not(:hover) td { color: color-mix(in srgb, CanvasText 72%, Canvas) }
+.sort, .drop { all: unset; cursor: pointer }
+[aria-sort] { color: CanvasText }
+th[aria-sort] .sort::after { content: "▲"; position: absolute; right: 0; top: 50%; translate: 0 -50%; font-size: 8px }
+th[aria-sort="descending"] .sort::after { content: "▼" }
+.drop { position: absolute; left: 0; top: 3px; visibility: hidden }
+th:hover .drop, .drop:focus-visible { visibility: visible }
+#tslot { text-align: left }
+tbody td:first-child { max-width: 300px; overflow: hidden; text-overflow: ellipsis }
+#tslot::after { content: ""; display: block; width: 300px }  /* always the widest a name may be: another list of names moves no column */
+.pin { all: unset; display: inline-block; width: 12px; height: 12px; margin-right: 7px; vertical-align: -2px; border-radius: 50%; cursor: pointer }
+.pin .glyph { margin: 0; vertical-align: top }
+.pin[aria-pressed="true"] { box-shadow: 0 0 0 1.5px CanvasText }
+
+/* popovers and tooltip */
+[popover] { opacity: 0; translate: 0 -5px; scale: .985; filter: blur(3px); transition: opacity var(--fast), translate var(--fast), scale var(--fast), filter var(--fast), overlay var(--fast) allow-discrete, display var(--fast) allow-discrete }
+[popover]:popover-open { opacity: 1; translate: 0 0; scale: 1; filter: none }
+@starting-style { [popover]:popover-open { opacity: 0; translate: 0 -5px; scale: .985; filter: blur(3px) } }
+[popover] { position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow: auto; padding: 10px; background: Canvas; color: CanvasText; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px #0007; font-weight: 400; text-align: left; white-space: normal }
+/* the View menu: what is drawn (each with its on or off dot), where to go, the chart stepper, and the sources */
+#viewpop { width: 320px; padding: 4px }
+#viewpop .grp { padding: 7px 8px 2px; color: var(--dim); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase }
+#failed { position: fixed; inset: 0; z-index: 9; display: grid; place-content: center; gap: 6px; padding: 24px; text-align: center; background: Canvas }
+#failed[hidden] { display: none }
+#viewpop .grp:first-child { padding-top: 3px }
+#viewpop .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; box-sizing: border-box; width: 100%; padding: 4px 8px; border-radius: 5px }
+#viewpop .row:disabled { opacity: .4; cursor: default; background: none }
+#viewpop a.row { cursor: pointer }
+#viewpop a.row:hover { background: var(--hover); text-decoration: none }
+#viewpop .row[hidden] { display: none }
+#viewpop :is([data-act="toggle"], [data-act="motion"])::after { content: ""; flex: none; width: 9px; height: 9px; box-sizing: border-box; border: 1.5px solid var(--dim); border-radius: 50%; transition: background-color var(--fast), border-color var(--fast) }
+#viewpop :is([data-act="toggle"], [data-act="motion"])[aria-pressed="true"]::after { background: var(--accent); border-color: var(--accent) }
+#viewpop kbd { font: inherit; color: var(--dim) }
+#stepper { cursor: default }
+#stepper > .seg { flex: none; flex-wrap: nowrap }
+#compare { width: min(440px, 100vw - 16px); max-height: min(640px, 82dvh); padding: 0 }
+#compare:popover-open { display: flex; flex-direction: column }
+#mfind { margin: 6px; padding: 4px 8px }
+#presets { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 6px 6px }
+#presets .b { border: 1px solid var(--line) }
+#families { flex: 1; min-height: 0; overflow: auto; border-block: 1px solid var(--line) }
+#families .b { display: grid; grid-template-columns: minmax(0, 1fr) auto 3em; gap: 10px; width: 100%; padding: 2px 10px; border-radius: 0 }
+#families span { overflow: hidden; text-overflow: ellipsis }
+#families small { text-align: right }
+#families [aria-pressed="true"] span { font-weight: 650 }
+#families .b:disabled { opacity: .4; cursor: default }
+#cnote { display: block; padding: 4px 10px 6px }
+/* Filters keeps one size, so its tabs stay put; each part scrolls inside it */
+#panel { width: min(400px, 100vw - 16px); height: min(660px, 100dvh - 52px); padding: 0; overflow: hidden }
+#panel:popover-open { display: flex; flex-direction: column }
+#ptabs { flex: none; flex-wrap: nowrap; margin: 8px 8px 6px }
+#tiers { flex-wrap: nowrap; margin: 2px 0 8px }
+#tiers .b { flex: 1; padding: 4px 2px; text-align: center; font-weight: 600 }
+#tiers .b[aria-pressed="true"] { background: var(--accent); color: Canvas }
+#ptabs .b { flex: 1; padding: 4px 2px; text-align: center }
+#ptabs .b[aria-pressed="true"] { box-shadow: inset 0 -2px var(--accent) }
+#panel section { flex: 1; min-height: 0 }
+.scroll { overflow: auto; overscroll-behavior: contain; scrollbar-width: thin }
+section[data-tab="models"] { display: flex; flex-direction: column }
+section.scroll { padding: 2px 10px 8px }
+#panel section.scroll label { display: block; padding: 3px 0 }
+#panel section.scroll > small { display: block; padding: 2px 0 4px }
+.form { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 10px; padding: 2px 0 8px }
+#modelfind { flex: none; margin: 0 8px; padding: 5px 9px; font-size: 13px }
+#bulk { flex: none; display: flex; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line) }
+#bulk .b { flex: 1; text-align: center }
+#bulk .b:disabled { opacity: .35; cursor: default; background: Canvas }
+#creators { flex: 1; min-height: 0; padding: 4px 4px 6px 6px }
+#creators > small { display: block; padding: 6px }
+/* a row: open the lab, tick it, and (on hover) show only it */
+.labrow, #creators > label { display: flex; align-items: center; gap: 4px; border-radius: 4px }
+.labrow:hover, #creators > label:hover { background: var(--hover) }
+#creators label { display: flex; align-items: center; flex: 1; min-width: 0; padding: 2px 0; cursor: pointer }
+#creators label input { margin: 0 8px 0 0 }
+#creators label span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#creators label small { flex: none; padding-right: 6px; font-variant-numeric: tabular-nums }
+#creators > label { padding-left: 42px }
+#creators label .glyph { flex: none; margin-right: 6px }
+.labrow > .b { flex: none; color: var(--dim) }
+.labrow > .b:first-child { width: 28px; padding: 0; font-size: 19px; line-height: 22px; text-align: center }
+.labrow > .b:last-child { margin-right: 4px; padding: 0 8px; font-size: 11.5px; visibility: hidden }
+.labrow:hover > .b:last-child, .labrow > .b:focus-visible { visibility: visible }
+@media (hover: none) { .labrow > .b:last-child { visibility: visible } }
+#panel footer { flex: none; display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-top: 1px solid var(--line) }
+#panel footer .b { flex: none }
+#panel footer small { font-size: 10.5px; line-height: 1.35 }
+#menu { min-width: 210px; max-width: min(320px, 100vw - 16px); padding: 4px }
+#menu > b { display: block; margin-bottom: 3px; padding: 2px 8px 4px; border-bottom: 1px solid var(--line); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#menu .b { display: flex; justify-content: space-between; gap: 16px; width: 100%; padding: 3px 8px }
+#menu .b:disabled { opacity: .4; cursor: default; background: none }
+#menu kbd { font: inherit; color: var(--dim) }
+#ranges { display: grid; grid-template-columns: 1fr 62px 62px auto; gap: 4px; align-items: center }
+#ranges input { width: 100%; box-sizing: border-box }
+#plans label { display: flex !important; justify-content: space-between; gap: 8px; align-items: center }
+#plans select { flex: 0 1 240px; min-width: 0 }  /* narrower on a small phone */
+#views { width: min(260px, 100vw - 16px) }
+#saved div { display: flex; justify-content: space-between }
+#saveform { display: flex; gap: 4px; margin: 8px 0 }
+#saveform input { flex: 1; min-width: 0 }
+#picker { width: min(440px, 100vw - 16px); height: min(560px, 72dvh); padding: 0; overflow: hidden }
+#picker:popover-open { display: flex; flex-direction: column }
+#find { margin: 6px; padding: 4px 8px }
+#options { flex: 1; overflow: auto; padding-bottom: 6px; overscroll-behavior: contain }
+#options button { all: unset; display: flex; justify-content: space-between; gap: 10px; box-sizing: border-box; width: 100%; padding: 2px 10px; cursor: pointer }
+#options button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#options small { white-space: nowrap }
+#options .group { font-weight: 600; padding-top: 6px }
+#options .opt { padding-left: 22px }
+#options button:hover, #options button:focus-visible, #options .active { background: var(--hover) }
+#options .current span { font-weight: 600 }
+#options .none { opacity: .45 }
+#tip { position: fixed; z-index: 5; pointer-events: none; max-width: 320px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: Canvas; box-shadow: 0 6px 22px #0006; font-variant-numeric: tabular-nums; animation: tip-in var(--fast) var(--ease) both }
+@keyframes tip-in { from { opacity: 0; translate: 0 3px } }
+#tip b, #tip small { display: block }
+#tip div { display: flex; justify-content: space-between; gap: 18px }
+#tip div span:first-child { color: var(--dim) }
+#tip .main span:last-child { font-weight: 650 }
+#tip .plan { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line) }
+#tip .plan span:last-child { font-weight: 650; text-align: right }
+#tip .plan .ring { vertical-align: -2px; margin-right: 4px }
+#tip .sold { margin-bottom: 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 11px }
+#tip .how { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--line); font-size: 11px }
+#help { width: min(420px, 100vw - 16px) }
+#help dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0 }
+#help dt { font-weight: 600; white-space: nowrap }
+#help dd { margin: 0; color: var(--dim) }
+#toast { position: fixed; z-index: 6; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100vw - 24px); box-sizing: border-box; padding: 6px 8px 6px 14px; background: Canvas; border: 1px solid var(--accent); border-radius: 8px; box-shadow: 0 8px 30px #0007 }
+#toast .b { border: 1px solid var(--line); color: var(--accent); font-weight: 650 }
+/* the View button pulses until Compare, which it holds, has been opened once */
+#viewmenu.fresh { animation: invite .34s ease-out .125s 4 }
+@keyframes invite { 0% { box-shadow: 0 0 0 0 var(--accent); border-color: var(--accent) } 45% { box-shadow: 0 0 0 6px transparent; border-color: var(--accent) } }
+/* Instant: the one switch (View → Animations, key m); it starts on when the system asks for reduced motion */
+:root[data-motion="instant"] { --fast: 0ms; --move: 0ms }
+:root[data-motion="instant"] *, :root[data-motion="instant"] ::before, :root[data-motion="instant"] ::after { animation: none !important }
+
+@media (hover: none) { .chip button, .drop { visibility: visible } }
+@media (max-width: 900px) {  /* too narrow for one row: search and the buttons always take the second */
+  #hudtop { flex-wrap: wrap }
+  #slot { width: 100% }
+  #slot #cluster { flex-wrap: wrap; justify-content: flex-end; width: 100% }
+}
+@media (max-width: 700px) {
+  #legend:not(.compared), #morecreators, #app:not([data-sheet="strip"]) #legend { display: none }
+  #legend.compared { flex-wrap: nowrap; gap: 4px; max-height: 20px; overflow-x: auto; scrollbar-width: none }
+  #legend.compared > * { flex: none }
+  #ybtn, #xbtn { width: 150px }  /* leaves the scale switch on the first row */
+  #filters { width: 5em }
+  #viewmenu { width: 5em }
+  #slot #q { flex: 1; width: 4em; min-width: 0 }
+  #tabs { order: 2; flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none }
+  #gridbar > div { flex-wrap: wrap }
+  th, td { padding: 3px 6px }
+  tbody td:first-child { max-width: 42vw; overflow: hidden; text-overflow: ellipsis }
+  #tslot::after { width: 42vw }
+  #subbar .sep { display: none }  /* the rows wrap here, and the coloured X and Y tell them apart */
+}
+@media (max-height: 520px) {  /* a short screen keeps the chart: the strip waits in the layer */
+  [data-sheet="strip"] #shelf, [data-sheet="strip"] .more { display: none }
+}
+</style>
+
+<main id="app" data-sheet="strip">
+  <section class="featured">
+    <div id="plot" class="plot" role="img"></div>
+    <div id="bars" class="fy-b" role="group" hidden></div>
+    <div id="barcap" hidden></div>
+    <div id="rail" hidden title="Drag to move along the bars"><canvas id="railmap"></canvas><div id="railthumb"></div></div>
+    <div id="zoombox" hidden></div>
+    <div class="stretch x" id="stx0" hidden></div><div class="stretch x" id="stx1" hidden></div><div class="stretch y" id="sty0" hidden></div><div class="stretch y" id="sty1" hidden></div>
+    <div id="hudtop" class="hud">
+      <button id="ybtn" class="b axis" data-act="y" data-lead="Y" title="Change the vertical metric"></button>
+      <span id="scaley" class="seg scale slide" role="group" aria-label="Vertical scale, on every chart"><button class="b" data-act="scale" data-axis="y" data-id="lin" title="Linear: every step of the data gets the same room. The strip is one flat tint">lin</button><button class="b" data-act="scale" data-axis="y" data-id="log" title="Logarithmic: equal ratios get equal room. The strip is darker where the data is squeezed, fainter where it is stretched">log</button><button class="b" data-act="scale" data-axis="y" data-id="toe" title="Toe: linear with one gentle bend, the same on every chart. The low end gets more room, four times the high end's, and nothing is cut off. Edge outliers work as they do on LIN. The strip is fainter where it is stretched and darker where it is squeezed">toe</button></span>
+      <div id="legend"></div>
+      <button id="morecreators" class="b" data-act="creators" title="Every lab and model, in Filters" hidden></button>
+      <div id="slot">
+<div id="cluster">
+  <span id="pinchip"></span>
+  <input id="q" type="search" placeholder="Search  /" aria-label="Search models, creators or plans; commas mean or">
+  <span id="apiseg" class="seg slide" role="group" aria-label="Which prices are shown"><button class="b" data-act="basis" data-id="sub" title="Sub only: hide the models priced at API rates (a lab with no plan near the price on the button beside it)">Sub</button><button class="b" data-act="basis" data-id="both" title="Both: every model, the API-priced ones ringed">Both</button><button class="b" data-act="basis" data-id="api" title="API only: show just the models priced at API rates">API</button></span>
+  <button id="tierbtn" class="b" data-act="nexttier" title="Subscription plan on every lab: the plan nearest $200 a month. Click to cycle Top, $20, $100, $200">$200</button>
+  <button id="trimbtn" class="b" data-act="toggle" data-id="trim" title="Fit the chart to the frontier: a dot far past its end goes to the edge of the chart with one arrow, the farther the dot the nearer the edge, and says how far. The vertical axis is never touched. Off: every dot where it belongs. Pinned dots always stay where they are">Edge outliers</button>
+  <button id="filters" class="b" popovertarget="panel">Filters</button>
+  <button id="viewmenu" class="b" popovertarget="viewpop" title="What is drawn, Compare, Views, the table, sources and help">View</button>
+  <small id="count" aria-live="polite" title="Models shown"></small>
+</div>
+      </div>
+    </div>
+    <div id="notes">
+      <button id="apinote" type="button" data-act="apilegend" hidden title="A dashed ring marks a model whose lab sells no plan, so its Sub $/task is its API price (shown with ≈). Hover a dot for who sells what. Click to hide the API-priced models (Sub only); click again to bring them back"><svg class="ring" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="1.5 1.9"/></svg>API rate</button>
+      <small id="trimnote" hidden></small>
+      <button id="hidenote" class="b boxed" data-act="showall" title="Bring back every hidden model and lab" hidden></button>
+      <button id="unzoom" class="b boxed" data-act="unzoom" title="Esc or double-click">reset zoom</button>
+    </div>
+    <div id="hudbottom" class="hud">
+      <span id="kind" class="seg kind" role="group" aria-label="Chart type"><button class="b" data-act="kind" data-id="dots" title="Every model a dot, on two axes (v)">Dots</button><button class="b" data-act="kind" data-id="vert" title="Every model a vertical bar, best first from the left, sorted by the vertical metric (v)">Vertical</button><button class="b" data-act="kind" data-id="deck" title="Vertical bars with the benchmarks raised under them in three to five rows: click one and the bars change at once (v)">Expanded</button></span>
+      <span id="pricebars" class="seg kind" role="group" aria-label="Price bars over the vertical bars" hidden><button class="b" data-act="pricebars" data-id="sub_cost" title="A second set of bars over the first: each model's price per task on its plan, in the same column (click again to hide)">Sub $</button><button class="b" data-act="pricebars" data-id="cost" title="A second set of bars over the first: each model's price per task at the API list price, in the same column (click again to hide)">API $</button></span>
+      <span id="zoomhint" aria-hidden="true">Ctrl + scroll to zoom</span>
+      <span class="push"></span>
+      <span id="xgroup">
+      <button class="b" data-act="swap" title="Swap the axes" aria-label="Swap the axes">⇄</button>
+      <button id="xbtn" class="b axis" data-act="x" data-lead="X" title="Change the horizontal metric"></button>
+      <span id="scalex" class="seg scale slide" role="group" aria-label="Horizontal scale, on every chart"><button class="b" data-act="scale" data-axis="x" data-id="lin" title="Linear: every step of the data gets the same room. The strip is one flat tint">lin</button><button class="b" data-act="scale" data-axis="x" data-id="log" title="Logarithmic: equal ratios get equal room. The strip is darker where the data is squeezed, fainter where it is stretched">log</button><button class="b" data-act="scale" data-axis="x" data-id="toe" title="Toe: linear with one gentle bend, the same on every chart. The low end gets more room, four times the high end's, and nothing is cut off. Edge outliers work as they do on LIN. The strip is fainter where it is stretched and darker where it is squeezed">toe</button></span>
+      </span>
+    </div>
+    <div id="nothing" hidden>No model matches these filters. <button class="b boxed" data-act="reset">Reset filters</button></div>
+  </section>
+  <svg id="blurdefs" width="0" height="0" aria-hidden="true" style="position:absolute"><filter id="shelfblur" x="0" y="0" width="100%" height="100%" color-interpolation-filters="linearRGB"><feGaussianBlur id="shelfblurstd" stdDeviation="0 0" edgeMode="duplicate"/></filter></svg>
+  <section id="dock">
+    <div id="grip" title="Drag to resize · double-click to close"></div>
+    <div id="gridbar">
+      <div>
+        <nav id="tabs" class="fx" aria-label="What the grid shows"></nav>
+        <input id="bfind" type="search" placeholder="Find a benchmark  b" aria-label="Find a benchmark" title="Find a benchmark (b)">
+        <button id="expandbtn" class="b boxed" data-act="expand"></button>
+      </div>
+      <div id="subbar" class="fx"></div>
+    </div>
+    <div id="shelf">
+      <div id="tiles"></div>
+      <p id="sparse"></p>
+    </div>
+    <button id="lessbtn" class="more" data-act="page" data-id="-1" aria-label="Earlier charts" hidden>‹</button>
+    <button id="morebtn" class="more" data-act="page" data-id="1" aria-label="More charts" hidden>›</button>
+    <div id="sheet" class="fy-b">
+      <table id="table">
+        <colgroup id="cols"></colgroup>
+        <thead><tr id="head"><th id="tslot"><button id="addcol" class="b boxed" data-act="addcol">+ Column</button></th></tr></thead>
+        <tbody id="body"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<div id="viewpop" popover>
+  <div class="grp">On the chart</div>
+  <button class="b row" data-act="toggle" data-id="labels" title="Name the dots">Labels</button>
+  <button class="b row" data-act="toggle" data-id="frontier" title="Make the best trade-offs the point of the chart: join them, let them glow, and quiet every other dot">Frontier</button>
+  <button class="b row" data-act="toggle" data-id="lines" title="Show every effort level, joined per model">Effort lines</button>
+  <button id="motionbtn" class="b row" data-act="motion" title="Smooth: charts glide and fade. Instant: charts change at once; scrolling still glides (m)">Animations</button>
+  <div id="speedrow" class="dial" title="How fast everything animates: charts, fades, glides and the strip. 1× is normal. 10× makes every animation ten times shorter, 0.1× ten times longer. Type a number, drag, or use the arrow keys; double-click the slider to reset">
+    <div class="top"><span>Animation speed</span><input id="speednum" type="number" min="0.1" max="10" step="0.1" value="1" aria-label="Animation speed, times">×<button class="b reset" id="speedreset" type="button" title="Back to 1×">Reset</button></div>
+    <input id="speedrange" type="range" min="-1" max="1" step="0.005" value="0" aria-label="Animation speed">
+  </div>
+  <div id="blurrow" class="dial" title="How much what moves in a chart is blurred. 1×: what a very fast display would show an eye that stays still, faint where a thing is quick. Higher: longer, denser trails, easier to follow. 0: every frame sharp. Double-click the slider to reset">
+    <div class="top"><span>Motion blur</span><input id="blurnum" type="number" min="0" max="4" step="0.1" value="1" aria-label="Motion blur, times">×<button class="b reset" id="blurreset" type="button" title="Back to 1×">Reset</button></div>
+    <input id="blurrange" type="range" min="0" max="4" step="0.05" value="1" aria-label="Motion blur">
+  </div>
+  <div class="grp">Open</div>
+  <button id="comparebtn" class="b row go" data-act="open" data-id="compare" title="Compare models across their effort levels (c)"><span id="comparetext">Compare</span><kbd>c</kbd></button>
+  <button id="viewsbtn" class="b row go" data-act="open" data-id="views"><span>Views</span></button>
+  <button id="viewbtn" class="b row go" data-act="view" title="The table, over the lower screen (t)"><span>Table</span><kbd>t</kbd></button>
+  <button id="helpbtn" class="b row go" data-act="open" data-id="help" title="What the mouse and keys do (?)"><span>Help</span><kbd>?</kbd></button>
+  <div class="grp">Charts</div>
+  <div id="costrow" class="row" title="What every small chart is drawn against: the cost of a task on each lab's own plan, or at API prices">
+    <span>Small charts vs</span>
+    <span class="seg"><button class="b" data-act="cost" data-id="sub_cost">Sub $</button><button class="b" data-act="cost" data-id="cost">API $</button></span>
+  </div>
+  <div id="stepper" class="row" title="Flip the large chart through the grid below (mouse wheel, or ← →)">
+    <span>Flip chart</span>
+    <span class="seg"><button class="b" data-act="step" data-id="-1" aria-label="Previous chart in the grid">‹</button><small id="steppos"></small><button class="b" data-act="step" data-id="1" aria-label="Next chart in the grid">›</button></span>
+  </div>
+  <div id="srcgrp" class="grp">Sources</div>
+  <a id="ysrc" class="row" target="_blank" rel="noreferrer" title="Publisher of the vertical metric" hidden></a>
+  <a id="xsrc" class="row" target="_blank" rel="noreferrer" title="Publisher of the horizontal metric" hidden></a>
+</div>
+
+<div id="compare" popover>
+  <input id="mfind" type="search" placeholder="Find a model to compare" aria-label="Find a model to compare">
+  <div id="presets"></div>
+  <div id="families"></div>
+  <small id="cnote"></small>
+</div>
+
+<div id="help" popover>
+  <dl>
+    <dt>Rest on a dot</dt><dd>its figures, and a dashed curve through that model's effort levels</dd>
+    <dt>Click a dot</dt><dd>pin the model</dd>
+    <dt>Shift-click</dt><dd>compare that model's effort levels, or stop</dd>
+    <dt>Ctrl-click</dt><dd>open it on Artificial Analysis</dd>
+    <dt>Right-click, or hold</dt><dd>a dot, table row or legend lab: hide the model or lab, show only that lab, and more</dd>
+    <dt>H</dt><dd>hide the model under the pointer</dd>
+    <dt>Drag, Esc</dt><dd>zoom; reset it (double-click too)</dd>
+    <dt>The legend</dt><dd>rest on a lab to pick out its dots; click to show only it, click more to add them</dd>
+    <dt>Top Benchmarks</dt><dd>the coding benchmarks people weigh models by, with the two indexes, at their latest versions, each against cost: Subscription (on each lab's own plan, up to $200 a month) or API prices, from View or the raised grid; hover an underlined name for what it is and any audit</dd>
+    <dt>Timeline</dt><dd>the same measures over release date, with ECI's own views: how far each new model moved the frontier</dd>
+    <dt>ECI charts</dt><dd>every model Epoch AI scores, once each (its best effort); the line is each new record, or the cheapest for its score; dashed: same as ECI</dd>
+    <dt>Filters</dt><dd>tick what is shown; type to find models or labs, and Enter shows only those</dd>
+    <dt>Rest on a small chart</dt><dd>preview it large; click to keep it. Its dots are only to look at: only the large chart's give a tooltip or a menu</dd>
+    <dt>A category tab</dt><dd>moves the one row of benchmarks along to that category; scrolling along the row changes the tab that is lit</dd>
+    <dt>All charts</dt><dd>the one button that raises the grid; the benchmarks stay one row until you press it. Drag the raised panel's top edge to fit more rows; Esc closes it</dd>
+    <dt>Sub | Both | API</dt><dd>beside Search: which prices are shown. Both (the default) shows every model, the API-priced ones ringed; Sub shows only the models priced on a plan; API only those priced at API rates, the ones whose lab has no plan near the price on the $ button. The API rate note at the bottom right of a chart (the dashed ring) turns API prices off and on again</dd>
+    <dt>Sub $</dt><dd>cost per task on each lab's plan nearest $200 a month (the default); the $ button beside Search, or Filters under Sub plans, picks $20, $100, $200 or Top (each lab's own dearest plan up to $200), or each lab's own</dd>
+    <dt>LIN | LOG | TOE</dt><dd>the scale of that direction, on every chart. LIN gives every step of the data the same room. LOG gives equal ratios the same room. TOE is LIN with one gentle bend, the same on every chart, filter and benchmark: the low end, where values such as a free price pile up, gets more room (four times the high end's), so nothing is cut off, folded or left out, and Edge outliers fit it exactly as they fit LIN. Bars have no TOE, and a date axis takes LOG as the log of the time before the newest release (the newest at the right edge). The 2 px strip under each button, and a hairline frame on the chart's own edges (the top and bottom for the horizontal scale, the left and right for the vertical one, joined at the corners), shows the stretch in use: one flat tint is no change, fainter is stretched, darker is squeezed (TOE is always the same gradient, from faint at the low end to dark at the high end)</dd>
+    <dt>Edge outliers</dt><dd>on every dot chart, the horizontal axis is fitted to the frontier, and a dot that lies far past its end (all of them are beaten by the frontier's last dot, however many there are) sits at that end of the chart with one arrow, the farther the dot the nearer the edge of the page, and its figure; the vertical axis and the frontier keep every dot. On LIN and LOG the far dots get arrows (this switch); on TOE, which always fits the frontier whatever the switch says, there are none: the dots past the frontier go into the toe's compressed tail, the last fifth of the axis, with its own round ticks ($0.5, $2). Pinned dots stay where they are</dd>
+    <dt>Marks</dt><dd>colour is the lab; shape, solid or hollow, and line pattern are the model. A dashed ring round a dot means its Sub $/task is the API price, because no plan covers that model</dd>
+    <dt>Hover a dot</dt><dd>its figures, and on a plan-priced chart the plan it is priced on: the plan's name and fee a month, who sells it and where. A model no plan covers says it is at API rates</dd>
+    <dt>Dots | Vertical | Expanded</dt><dd>bottom left: every model a dot on two axes, or a vertical bar (Expanded: vertical bars over the raised benchmarks, which swap the bars when clicked; Vertical also has Sub $ and API $ beside it, for a second set of bars of each model's price over the first), best first from the left, sorted by the vertical metric. The bars list every model the filters keep; the wheel scrolls along them and ← → change chart</dd>
+    <dt>View</dt><dd>top right: the chart's labels, frontier and effort lines; Compare, Views, Table and Help; the chart stepper; each metric's source</dd>
+    <dt>Wheel, ‹ ›, ← →</dt><dd>over the large chart, flip it through the grid; over the strip, the raised grid, the table and the lists, a notch glides one chart or three rows and rests on a whole one. Spin the wheel over the strip and it speeds up: after about five quick notches each moves more charts, and after about twelve each moves a whole category (the tabs follow); pause and it is one chart a notch again</dd>
+    <dt>Ctrl+Z, Back</dt><dd>undo the last change of view (so does the Undo in a message)</dd>
+    <dt>/  b  c</dt><dd>search models; find a benchmark; compare</dd>
+    <dt>g  t  v  m  ?</dt><dd>charts; table; dots, bars or vertical bars; animations on or off; this list</dd>
+    <dt>Sources</dt><dd>unofficial: Artificial Analysis, mypriors.com, Epoch AI (CC BY 4.0), ARC Prize and the OSWorld board; each score belongs to its publisher. Filters has the dates and links</dd>
+  </dl>
+</div>
+
+<div id="panel" popover>
+  <nav id="ptabs" class="seg" aria-label="Filters">
+    <button class="b" data-act="ptab" data-id="models" aria-pressed="true">Models <small id="modelsum"></small></button>
+    <button class="b" data-act="ptab" data-id="narrow" aria-pressed="false">More filters</button>
+    <button class="b" data-act="ptab" data-id="plans" aria-pressed="false">Sub plans</button>
+  </nav>
+  <section data-tab="models">
+    <input id="modelfind" type="search" placeholder="Find a model or lab  (Enter: only those)" aria-label="Find a model or lab">
+    <div id="bulk"><button id="showthese" class="b boxed" data-act="showthese"></button><button id="hidethese" class="b boxed" data-act="hidethese"></button><button id="onlythese" class="b boxed" data-act="onlythese">Only these</button></div>
+    <div id="creators" class="scroll fy"></div>
+  </section>
+  <section data-tab="narrow" class="scroll" hidden>
+    <div class="form">
+      <span>Weights</span><select data-s="open" aria-label="Weights"><option value="">Any</option><option value="1">Open weights</option><option value="0">Proprietary</option></select>
+      <span>Reasoning</span><select data-s="reasoning" aria-label="Reasoning"><option value="1">Reasoning only</option><option value="">With non-reasoning</option><option value="0">Non-reasoning only</option></select>
+    </div>
+    <label title="Models Artificial Analysis has retired: no longer the current version, with their scores kept"><input type="checkbox" data-s="retired"> Include retired models</label>
+    <label><input type="checkbox" data-s="efforts"> Show every effort level</label>
+    <label><input type="checkbox" data-s="priced"> Only models with a subscription price</label>
+    <div id="ranges"></div>
+    <p><button class="b boxed" data-act="addrange">+ min / max on any metric</button> <button class="b boxed" data-act="cols">Default table columns</button></p>
+  </section>
+  <section data-tab="plans" class="scroll" hidden>
+    <div id="tiers" class="seg" role="group" aria-label="Plan price, on every lab">
+      <button class="b" data-act="tier" data-id="0" title="Each lab's own plan, the dearest up to $200 a month">Top</button><button class="b" data-act="tier" data-id="20" title="Every lab's plan nearest $20 a month">$20</button><button class="b" data-act="tier" data-id="100" title="Every lab's plan nearest $100 a month">$100</button><button class="b" data-act="tier" data-id="200" title="Every lab's plan nearest $200 a month">$200</button>
+    </div>
+    <small>Pick a price to put every lab on its plan nearest it ($20, $100 or $200 a month: $200 is the default), or pick Top: each lab's own plan, the dearest up to $200. Pick a lab's menu below to give it a plan of its own. A lab with no plan near the price is priced at its API rates, ringed on the charts.</small>
+    <label><input type="checkbox" data-s="mine"> Only models on the plans picked here</label>
+    <div id="plans"></div>
+    <small>Sub figures assume you use the whole monthly allowance, so they are the lowest you could pay. ≈ marks a share that is assumed, estimated or early.</small>
+  </section>
+  <footer>
+    <button class="b boxed" data-act="reset">Reset filters</button>
+    <small>Unofficial. Models: <a href="https://artificialanalysis.ai/models" target="_blank" rel="noreferrer"><u>Artificial Analysis</u></a>, updated <span id="updated"></span>.
+      Plans and extra benchmarks: <a href="https://mypriors.com" target="_blank" rel="noreferrer"><u>mypriors.com</u></a>, snapshot <span id="snapshot"></span>;
+      plan measurements mostly from <a href="https://realapipricing.com" target="_blank" rel="noreferrer"><u>Real API Pricing</u></a>.
+      ECI: <a href="https://epoch.ai/eci" target="_blank" rel="noreferrer"><u>Epoch AI</u></a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer"><u>CC BY 4.0</u></a>, snapshot <span id="esnapshot"></span>.
+      ARC-AGI-3: <a href="https://arcprize.org/leaderboard" target="_blank" rel="noreferrer"><u>ARC Prize</u></a>;
+      OSWorld 2: its <a href="https://snorkel.ai/leaderboard/os-world-2-0/" target="_blank" rel="noreferrer"><u>official board</u></a>; snapshot <span id="bsnapshot"></span>.
+      Each score belongs to its benchmark's publisher.</small>
+  </footer>
+</div>
+
+<div id="views" popover>
+  <div id="saved"></div>
+  <form id="saveform"><input id="viewname" placeholder="Name this view" aria-label="View name"><button class="b">Save</button></form>
+  <button class="b" data-act="share">Copy link</button>
+  <button class="b" data-act="csv" title="The table's models and columns">Download CSV</button>
+  <button class="b" data-act="resetall">Reset all</button>
+  <small id="note" aria-live="polite"></small>
+</div>
+
+<div id="picker" popover="manual">
+  <input id="find" type="search" placeholder="Search every metric and benchmark" aria-label="Search metrics">
+  <div id="options" class="fy"></div>
+</div>
+<div id="menu" popover="manual" role="menu"></div>
+<div id="tip" hidden></div>
+<div id="toast" role="status" hidden></div>
+
+<div id="failed" hidden><b>The page did not load.</b><span>Reload it. If it keeps failing, a file did not arrive: try another browser or connection.</span></div>
+<noscript><p style="padding:16px">This page draws its charts with JavaScript, which is switched off.</p></noscript>
+<script>
+// If the page did not start, the usual cause is a copy of an older build kept by the browser, whose files have since been replaced. Once per visit,
+// forget every kept copy and the service worker, and load afresh; only if that fails too is the user told.
+addEventListener('load', async () => {
+  if (performance.getEntriesByName('aa:ready').length) return;
+  let again = false;
+  try { again = !sessionStorage.getItem('aa:healed'); sessionStorage.setItem('aa:healed', '1'); } catch {}
+  if (again) {
+    try {
+      await Promise.all([...(await navigator.serviceWorker?.getRegistrations() ?? []).map(r => r.unregister()), ...(await caches?.keys() ?? []).map(k => caches.delete(k))]);
+    } catch {}
+    return location.reload();
+  }
+  document.getElementById('failed').hidden = false;
+})
+</script>
+<script src="data.js"></script>
+<script src="priors.js"></script>
+<script src="epoch.js"></script>
+<script src="boards.js"></script>
+<script src="chart.js"></script>
+<script src="paint.js"></script>
+<script src="ux.js"></script>
+<script src="app.js"></script>
+</html>
