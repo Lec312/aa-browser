@@ -1,2 +1,4 @@
 __pycache__/
 _site/
+perf/results/trace.json
+perf/results/*.trace.json

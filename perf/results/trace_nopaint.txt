@@ -1,0 +1,49 @@
+pan: painted frames 0; per-frame = total / 1
+
+## Browser
+    364.201 ms/frame  n/frame=107.00   [ThreadPoolForegroundWorker] ThreadPool_RunTask
+    296.831 ms/frame  n/frame=444.00   [ThreadPoolBackgroundWorker] ThreadPool_RunTask
+     48.226 ms/frame  n/frame=  6.00   [ThreadPoolSingleThreadCOMSTASharedBackgroundBlocking] ThreadPool_RunTask
+     42.909 ms/frame  n/frame=  1.00   [ThreadPoolSingleThreadCOMSTASharedForegroundBlocking] ThreadPool_RunTask
+      6.664 ms/frame  n/frame=322.00   [CrBrowserMain] ThreadControllerImpl::RunTask
+      2.971 ms/frame  n/frame=  2.00   [ThreadPoolSingleThreadForegroundBlocking] ThreadPool_RunTask
+      1.864 ms/frame  n/frame= 39.00   [CrBrowserMain] Receive mojo message
+      0.975 ms/frame  n/frame=148.00   [Chrome_IOThread] IOHandler::OnIOCompleted
+      0.729 ms/frame  n/frame= 34.00   [CrBrowserMain] SimpleWatcher::OnHandleReady
+      0.537 ms/frame  n/frame= 39.00   [PerfettoTrace] ThreadControllerImpl::RunTask
+      0.430 ms/frame  n/frame= 62.00   [Chrome_IOThread] ThreadControllerImpl::RunTask
+      0.386 ms/frame  n/frame= 14.00   [MemoryInfra] ThreadControllerImpl::RunTask
+      0.315 ms/frame  n/frame= 12.00   [MemoryInfra] SimpleWatcher::OnHandleReady
+      0.214 ms/frame  n/frame= 12.00   [CrBrowserMain] Closed mojo endpoint
+
+## GPU Process
+   2104.212 ms/frame  n/frame=367.00   [GpuVSyncThread] ThreadControllerImpl::RunTask
+   2091.443 ms/frame  n/frame=367.00   [GpuVSyncThread] WaitForVSync Sleep
+    188.629 ms/frame  n/frame=2250.00   [CrGpuMain] ThreadControllerImpl::RunTask
+    181.185 ms/frame  n/frame=1135.00   [CrGpuMain] Scheduler::RunTask
+     94.196 ms/frame  n/frame=365.00   [CrGpuMain] SkiaOutputSurfaceImplOnGpu::SwapBuffers
+     81.818 ms/frame  n/frame=1834.00   [VizCompositorThread] ThreadControllerImpl::RunTask
+     73.686 ms/frame  n/frame=2194.00   [VizCompositorThread] Graphics.Pipeline
+     72.850 ms/frame  n/frame=400.00   [CrGpuMain] GpuChannel::ExecuteDeferredRequest
+     70.357 ms/frame  n/frame=392.00   [CrGpuMain] RendererRasterWorker
+     69.876 ms/frame  n/frame=389.00   [CrGpuMain] CommandBuffer::Flush
+     69.549 ms/frame  n/frame=389.00   [CrGpuMain] CommandBufferStub::OnAsyncFlush
+     67.930 ms/frame  n/frame=389.00   [CrGpuMain] CommandBufferService:PutChanged
+     48.017 ms/frame  n/frame=366.00   [VizCompositorThread] DisplayScheduler::OnBeginFrameDeadline
+     47.666 ms/frame  n/frame=365.00   [VizCompositorThread] DisplayScheduler::DrawAndSwap
+
+## Renderer
+    390.252 ms/frame  n/frame=1841.00   [CrRendererMain] ThreadControllerImpl::RunTask
+    374.523 ms/frame  n/frame=363.00   [CrRendererMain] ProxyMain::BeginMainFrame
+    204.517 ms/frame  n/frame=363.00   [CrRendererMain] WebFrameWidgetImpl::UpdateLifecycle
+    159.655 ms/frame  n/frame=3828.00   [Compositor] ThreadControllerImpl::RunTask
+    127.514 ms/frame  n/frame=363.00   [CrRendererMain] LocalFrameView::RunPaintLifecyclePhase
+    122.906 ms/frame  n/frame=1098.00   [Compositor] Graphics.Pipeline
+    112.993 ms/frame  n/frame=364.00   [CrRendererMain] LocalFrameView::pushPaintArtifactToCompositor
+    112.697 ms/frame  n/frame=364.00   [CrRendererMain] Blink.CompositingCommit.UpdateTime
+    112.416 ms/frame  n/frame=364.00   [CrRendererMain] Layerize
+    111.630 ms/frame  n/frame=360.00   [CrRendererMain] PaintArtifactCompositor::Update
+    103.521 ms/frame  n/frame=727.00   [CrRendererMain] IntersectionObserverController::computeIntersections
+     89.409 ms/frame  n/frame=364.00   [Compositor] ProxyImpl::ScheduledActionDraw
+     88.993 ms/frame  n/frame=364.00   [Compositor] MainFrame.Draw
+     82.771 ms/frame  n/frame=363.00   [CrRendererMain] WebFrameWidgetImpl::BeginMainFrame
