@@ -2538,6 +2538,9 @@ const Paint = (() => {
           const shA = dark ? 0.9 : 0.6;
           dc = pushDot(st, st.dotArr, dc, x0 + 0.8, y0 + 3, x1 + 0.8, y1 + 3, r0, r1, a0 * shA, a1 * shA, blackL, 0, 0, 0, 0, 0, 1, true, 1);
         }
+        if (d.local) {
+          dc = pushDot(st, st.dotArr, dc, x0, y0, x1, y1, r0 + 2.3, r1 + 2.3, a0 * 0.95, a1 * 0.95, accL, 0, 1, 0, 0, 0, 1, true, 0);
+        }
         dc = pushDot(st, st.dotArr, dc, x0, y0, x1, y1, r0, r1, a0, a1, colL, SHAPE_ID[d.shape] ?? 0, d.hollow ? 1 : 0, ds.front, ds.pin, d.api ? 1 : 0, d.reach ?? 1, true, 0);
         if (d.edge && ds.edge > 0.002) ac = pushArrow(ac, d, x0, y0, r0, a0 * ds.edge, x1, y1, r1, a1 * ds.edge, colL);
       }
@@ -2821,6 +2824,11 @@ const Paint = (() => {
       ctx.lineWidth = ring ? 2.5 : d.hollow ? 1.6 : 1.2;
       ctx.strokeStyle = ring ? pal.text : d.hollow ? d.c[n] : pal.bg;
       ctx.stroke();
+      if (d.local) {
+        ctx.globalAlpha = alpha * 0.95; ctx.strokeStyle = pal.accent; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(d.x, d.y, d.r * (d.reach ?? 1) + 2.4, 0, TAU); ctx.stroke();
+        ctx.globalAlpha = alpha;
+      }
       if (d.api) apiRing(d, alpha);
       if (d.edge) arrow(d, alpha);
     }
@@ -2875,12 +2883,16 @@ const Paint = (() => {
 
   function evalBarState(b, st, t, scene) {
     const targetH = scene.vert ? Math.max(3, b.p * scene.span) : Math.max(3, b.p * scene.rowW);
+    const targetHL = b.hasLocalMain ? Math.max(3, b.pLocal * scene.span) : 0;
     const targetH2 = b.priced ? Math.max(2, b.q * scene.span2) : 0;
+    const targetH2L = b.local2 ? Math.max(2, b.q2 * scene.span2) : 0;
     if (!st) {
       return {
         pos: b.i * scene.step, vPos: 0,
         h: targetH, vH: 0,
+        hL: targetHL, vHL: 0,
         h2: targetH2, vH2: 0,
+        h2L: targetH2L, vH2L: 0,
         lbl: scene.label, vLbl: 0,
         b2: scene.base2, vB2: 0,
         alpha: 1, born: false,
@@ -2891,8 +2903,12 @@ const Paint = (() => {
       vPos: spVel(st.sPos, t, W_POS),
       h: spBVal(targetH, st.sH, t),
       vH: spBVel(st.sH, t),
+      hL: spBVal(targetHL, st.sHL, t),
+      vHL: spBVel(st.sHL, t),
       h2: spBVal(targetH2, st.sH2, t),
       vH2: spBVel(st.sH2, t),
+      h2L: spBVal(targetH2L, st.sH2L, t),
+      vH2L: spBVel(st.sH2L, t),
       lbl: spVal(scene.label, st.sLbl, t, W_POS),
       vLbl: spVel(st.sLbl, t, W_POS),
       b2: spVal(scene.base2, st.sB2, t, W_POS),
@@ -2935,21 +2951,25 @@ const Paint = (() => {
       for (const b of scene.items) {
         const hit = oldMap.get(b.slug);
         if (!hit) {
-          itemsMap.set(b.slug, { sPos: null, sH: null, sH2: null, sLbl: null, sB2: null, alpha: 1, born: true });
+          itemsMap.set(b.slug, { sPos: null, sH: null, sHL: null, sH2: null, sH2L: null, sLbl: null, sB2: null, alpha: 1, born: true });
           moving = true;
           continue;
         }
         const cur = hit.st;
         const targetPos = b.i * scene.step;
         const targetH = scene.vert ? Math.max(3, b.p * scene.span) : Math.max(3, b.p * scene.rowW);
+        const targetHL = b.hasLocalMain ? Math.max(3, b.pLocal * scene.span) : 0;
         const targetH2 = b.priced ? Math.max(2, b.q * scene.span2) : 0;
+        const targetH2L = b.local2 ? Math.max(2, b.q2 * scene.span2) : 0;
         const sPos = spNew(cur.pos, targetPos, cur.vPos, W_POS);
         const sH = spBNew(cur.h, targetH, cur.vH);
+        const sHL = (b.hasLocalMain || hit.b.hasLocalMain) ? spBNew(cur.hL, targetHL, cur.vHL) : null;
         const sH2 = (b.priced || hit.b.priced) ? spBNew(cur.h2, targetH2, cur.vH2) : null;
+        const sH2L = (b.local2 || hit.b.local2) ? spBNew(cur.h2L, targetH2L, cur.vH2L) : null;
         const sLbl = spNew(cur.lbl, scene.label, cur.vLbl, W_POS);
         const sB2 = spNew(cur.b2, scene.base2, cur.vB2, W_POS);
-        if (sPos || sH || sH2 || sLbl || sB2) moving = true;
-        itemsMap.set(b.slug, { sPos, sH, sH2, sLbl, sB2, alpha: cur.alpha, born: false });
+        if (sPos || sH || sHL || sH2 || sH2L || sLbl || sB2) moving = true;
+        itemsMap.set(b.slug, { sPos, sH, sHL, sH2, sH2L, sLbl, sB2, alpha: cur.alpha, born: false });
       }
 
       // Carry forward still-fading ghosts + capture newly exiting visible bars
@@ -2969,7 +2989,7 @@ const Paint = (() => {
         moving = true;
       }
     } else {
-      for (const b of scene.items) itemsMap.set(b.slug, { sPos: null, sH: null, sH2: null, sLbl: null, sB2: null, alpha: 1, born: false });
+      for (const b of scene.items) itemsMap.set(b.slug, { sPos: null, sH: null, sHL: null, sH2: null, sH2L: null, sLbl: null, sB2: null, alpha: 1, born: false });
     }
 
     const bs = {
@@ -3077,7 +3097,7 @@ const Paint = (() => {
       if (tTail >= 0.30) {
         moving = bs.moving = false;
         bs.ghosts.length = 0;
-        for (const it of bs.items.values()) { it.sPos = it.sH = it.sH2 = it.sLbl = it.sB2 = null; it.born = false; }
+        for (const it of bs.items.values()) { it.sPos = it.sH = it.sHL = it.sH2 = it.sH2L = it.sLbl = it.sB2 = null; it.born = false; }
       } else {
         busy = true;
       }
@@ -3125,6 +3145,21 @@ const Paint = (() => {
           const dh = Math.abs(spBVal(th, it.sH, tHead) - spBVal(th, it.sH, tTail));
           if (dh > maxMove) maxMove = dh;
         }
+        if (it?.sHL) {
+          const th = b.hasLocalMain ? Math.max(3, b.pLocal * sc.span) : 0;
+          const dh = Math.abs(spBVal(th, it.sHL, tHead) - spBVal(th, it.sHL, tTail));
+          if (dh > maxMove) maxMove = dh;
+        }
+        if (it?.sH2) {
+          const th = b.priced ? Math.max(2, b.q * sc.span2) : 0;
+          const dh = Math.abs(spBVal(th, it.sH2, tHead) - spBVal(th, it.sH2, tTail));
+          if (dh > maxMove) maxMove = dh;
+        }
+        if (it?.sH2L) {
+          const th = b.local2 ? Math.max(2, b.q2 * sc.span2) : 0;
+          const dh = Math.abs(spBVal(th, it.sH2L, tHead) - spBVal(th, it.sH2L, tTail));
+          if (dh > maxMove) maxMove = dh;
+        }
       }
     }
 
@@ -3160,6 +3195,7 @@ const Paint = (() => {
       return `${weight} ${px}px ${fam}`;
     };
     const valV = (text, col) => fit(650, 20, 10, text, col - 14), prV = (text, col) => fit(600, 13, 9, text, col - 22);
+    const halfV = (text, w) => fit(600, 12.5, 8.5, text, Math.max(20, w));
     const nameV = (text, col) => fit(600, 12, 10, text, col - 14), effV = (text, col) => fit(500, 11, 9, text, col - 14);
     const fNameH = `11.5px ${fam}`, fValH = `650 11.5px ${fam}`;
     const padL = 14, nameW = clamp(sc.w * 0.21, 150, 260);
@@ -3266,14 +3302,27 @@ const Paint = (() => {
             rc = pushRect(st, rc, x0 + 7, 0, sc.col - 14, 2, x1 + 7, 0, sc.col - 14, 2, accL, 1, accL, 0, a0, a1, 1, 0);
           }
 
-          // Score bar
+          // Score bar (or paired API/Sub + Local main bars when local overlay is active on a speed/cost Y axis)
           const flags = (b.hollow ? 4 : 1) | 32 | (b.pinned ? 8 : 0);
-          rc = pushRect(st, rc, x0 + 7, by0, sc.col - 14, h0, x1 + 7, by1, sc.col - 14, h1, colL, b.hollow ? 0.09 : 0.30, colL, 1, a0, a1, 2, flags);
-
-          // Score value & frontier diamond
           const stillVal = stillPos && (!moving || (!it?.sH && !it?.sLbl && !born));
-          spc = pushWord(spc, valV(b.vText, sc.col), b.vText, x0 + sc.col / 2, by0 - 4, x1 + sc.col / 2, by1 - 4, 'center', textL, a0, a1, stillVal);
-          if (b.front) spc = pushWord(spc, fDia, '◆', x0 + sc.col / 2, by0 - 25, x1 + sc.col / 2, by1 - 25, 'center', accL, a0, a1, stillVal);
+          if (b.hasLocalMain) {
+            const bw = Math.max(8, (sc.col - 16) / 2);
+            const targetHL = Math.max(3, b.pLocal * sc.span);
+            const hl0 = moving && it?.sHL ? Math.max(2, spBVal(targetHL, it.sHL, t0s)) : (born ? targetHL * enter0 : targetHL);
+            const hl1 = moving && it?.sHL ? Math.max(2, spBVal(targetHL, it.sHL, t1s)) : (born ? targetHL * enter1 : targetHL);
+            const byl0 = sc.h - lbl0 - hl0 + rise0, byl1 = sc.h - lbl1 - hl1 + rise1;
+            const lx0 = x0 + 7 + bw + 2, lx1 = x1 + 7 + bw + 2;
+            rc = pushRect(st, rc, x0 + 7, by0, bw, h0, x1 + 7, by1, bw, h1, colL, b.hollow ? 0.09 : 0.30, colL, 1, a0, a1, 2, flags);
+            rc = pushRect(st, rc, lx0, byl0, bw, hl0, lx1, byl1, bw, hl1, accL, 0.16, accL, 0.95, a0, a1, 2, 4 | 32);
+            spc = pushWord(spc, halfV(b.vText, bw + 4), b.vText, x0 + 7 + bw / 2, by0 - 4, x1 + 7 + bw / 2, by1 - 4, 'center', textL, a0, a1, stillVal);
+            const stillL = stillPos && (!moving || (!it?.sHL && !it?.sLbl && !born));
+            spc = pushWord(spc, halfV(b.vLocalText, bw + 4), b.vLocalText, lx0 + bw / 2, byl0 - 4, lx1 + bw / 2, byl1 - 4, 'center', accL, a0, a1, stillL);
+            if (b.front) spc = pushWord(spc, fDia, '◆', x0 + sc.col / 2, Math.min(by0, byl0) - 22, x1 + sc.col / 2, Math.min(by1, byl1) - 22, 'center', accL, a0, a1, stillVal && stillL);
+          } else {
+            rc = pushRect(st, rc, x0 + 7, by0, sc.col - 14, h0, x1 + 7, by1, sc.col - 14, h1, colL, b.hollow ? 0.09 : 0.30, colL, 1, a0, a1, 2, flags);
+            spc = pushWord(spc, valV(b.vText, sc.col), b.vText, x0 + sc.col / 2, by0 - 4, x1 + sc.col / 2, by1 - 4, 'center', textL, a0, a1, stillVal);
+            if (b.front) spc = pushWord(spc, fDia, '◆', x0 + sc.col / 2, by0 - 25, x1 + sc.col / 2, by1 - 25, 'center', accL, a0, a1, stillVal);
+          }
 
           // Model name (2 lines max) + effort under baseline
           const nameTop0 = sc.h - lbl0 + 5 + rise0, nameTop1 = sc.h - lbl1 + 5 + rise1;
@@ -3285,18 +3334,36 @@ const Paint = (() => {
             spc = pushWrap(spc, effV(b.effort, sc.col), b.effort, sc.col - 14, 1, 13, 'center', x0 + 7, nameTop0 + effOff, x1 + 7, nameTop1 + effOff, dimL, a0, a1, stillName).cnt;
           }
 
-          // Price bar (over score bar)
-          if (b.priced) {
-            const targetH2 = Math.max(2, b.q * sc.span2);
-            const ph0 = moving && it?.sH2 ? Math.max(1.5, spBVal(targetH2, it.sH2, t0s)) : (born ? targetH2 * enter0 : targetH2);
-            const ph1 = moving && it?.sH2 ? Math.max(1.5, spBVal(targetH2, it.sH2, t1s)) : (born ? targetH2 * enter1 : targetH2);
+          // Upper bar (price or tok/s over score bar; paired API/Sub + Local when local2 is present)
+          if (b.priced || b.local2) {
             const b2_0 = moving && it?.sB2 ? spVal(sc.base2, it.sB2, t0s, W_POS) : sc.base2;
             const b2_1 = moving && it?.sB2 ? spVal(sc.base2, it.sB2, t1s, W_POS) : sc.base2;
-            const py0 = sc.h - b2_0 - ph0 + rise0, py1 = sc.h - b2_1 - ph1 + rise1;
-            const pFlags = (b.hollow ? 4 : 1) | 32 | (b.clip ? 16 : 0);
-            rc = pushRect(st, rc, x0 + 11, py0, sc.col - 22, ph0, x1 + 11, py1, sc.col - 22, ph1, colL, b.hollow ? 0 : 0.22, colL, 0.70, a0, a1, 2, pFlags);
-            const stillPr = stillPos && (!moving || (!it?.sH2 && !it?.sB2 && !born));
-            spc = pushWord(spc, prV(b.v2Text, sc.col), b.v2Text, x0 + sc.col / 2, py0 - 4, x1 + sc.col / 2, py1 - 4, 'center', textL, a0, a1, stillPr);
+            const paired = b.priced && b.local2;
+            const pw = paired ? Math.max(8, (sc.col - 18) / 2) : sc.col - 22;
+            const pxL0 = paired ? x0 + 8 : x0 + 11, pxL1 = paired ? x1 + 8 : x1 + 11;
+            const pxR0 = paired ? pxL0 + pw + 2 : x0 + 11, pxR1 = paired ? pxL1 + pw + 2 : x1 + 11;
+            if (b.priced) {
+              const targetH2 = Math.max(2, b.q * sc.span2);
+              const ph0 = moving && it?.sH2 ? Math.max(1.5, spBVal(targetH2, it.sH2, t0s)) : (born ? targetH2 * enter0 : targetH2);
+              const ph1 = moving && it?.sH2 ? Math.max(1.5, spBVal(targetH2, it.sH2, t1s)) : (born ? targetH2 * enter1 : targetH2);
+              const py0 = sc.h - b2_0 - ph0 + rise0, py1 = sc.h - b2_1 - ph1 + rise1;
+              const pFlags = (b.hollow ? 4 : 1) | 32 | (b.clip ? 16 : 0);
+              rc = pushRect(st, rc, pxL0, py0, pw, ph0, pxL1, py1, pw, ph1, colL, b.hollow ? 0 : 0.22, colL, 0.70, a0, a1, 2, pFlags);
+              const stillPr = stillPos && (!moving || (!it?.sH2 && !it?.sB2 && !born));
+              const f2 = paired ? halfV(b.v2Text, pw + 4) : prV(b.v2Text, sc.col);
+              spc = pushWord(spc, f2, b.v2Text, pxL0 + pw / 2, py0 - 4, pxL1 + pw / 2, py1 - 4, 'center', textL, a0, a1, stillPr);
+            }
+            if (b.local2) {
+              const targetH2L = Math.max(2, b.q2 * sc.span2);
+              const pl0 = moving && it?.sH2L ? Math.max(1.5, spBVal(targetH2L, it.sH2L, t0s)) : (born ? targetH2L * enter0 : targetH2L);
+              const pl1 = moving && it?.sH2L ? Math.max(1.5, spBVal(targetH2L, it.sH2L, t1s)) : (born ? targetH2L * enter1 : targetH2L);
+              const ply0 = sc.h - b2_0 - pl0 + rise0, ply1 = sc.h - b2_1 - pl1 + rise1;
+              const lFlags = 4 | 32 | (b.clip2 ? 16 : 0);
+              rc = pushRect(st, rc, pxR0, ply0, pw, pl0, pxR1, ply1, pw, pl1, accL, 0.16, accL, 0.95, a0, a1, 2, lFlags);
+              const stillL2 = stillPos && (!moving || (!it?.sH2L && !it?.sB2 && !born));
+              const f2l = paired ? halfV(b.v2LocalText, pw + 4) : prV(b.v2LocalText, sc.col);
+              spc = pushWord(spc, f2l, b.v2LocalText, pxR0 + pw / 2, ply0 - 4, pxR1 + pw / 2, ply1 - 4, 'center', accL, a0, a1, stillL2);
+            }
           }
         } else {
           // Horizontal list row
@@ -3369,15 +3436,45 @@ const Paint = (() => {
       ctx.globalAlpha = keeps && !keeps(b) ? 0.18 : (ringed && b.model !== ringed ? 0.6 : 1);
       if (vert) {
         const x = sc.pad + i * sc.step - sc.scroll;
+        const baseAlpha = keeps && !keeps(b) ? 0.18 : (ringed && b.model !== ringed ? 0.6 : 1);
         const bh = Math.max(3, b.p * sc.span), by = sc.h - sc.label - bh;
-        ctx.fillStyle = col; ctx.globalAlpha *= (b.hollow ? 0.09 : 0.30);
-        ctx.fillRect(x + 7, by, sc.col - 14, bh);
-        ctx.globalAlpha = keeps && !keeps(b) ? 0.18 : (ringed && b.model !== ringed ? 0.6 : 1);
-        ctx.fillStyle = col; ctx.fillRect(x + 7, by, sc.col - 14, 2);
-        if (b.pinned) { ctx.strokeStyle = pal.text; ctx.lineWidth = 2; ctx.strokeRect(x + 6, by - 1, sc.col - 12, bh + 2); }
-        ctx.font = `650 ${Math.min(20, Math.max(10, Math.floor((sc.col - 14) / (b.vText.length * 0.6))))}px ${pal.family}`; ctx.fillStyle = pal.text; ctx.textAlign = 'center';
-        ctx.fillText(b.vText, x + sc.col / 2, by - 4);
+        if (b.hasLocalMain) {
+          const bw = Math.max(8, (sc.col - 16) / 2), bhL = Math.max(3, b.pLocal * sc.span), byL = sc.h - sc.label - bhL;
+          ctx.fillStyle = col; ctx.globalAlpha = baseAlpha * (b.hollow ? 0.09 : 0.30); ctx.fillRect(x + 7, by, bw, bh);
+          ctx.globalAlpha = baseAlpha; ctx.fillStyle = col; ctx.fillRect(x + 7, by, bw, 2);
+          ctx.fillStyle = pal.accent; ctx.globalAlpha = baseAlpha * 0.16; ctx.fillRect(x + 9 + bw, byL, bw, bhL);
+          ctx.globalAlpha = baseAlpha; ctx.strokeStyle = pal.accent; ctx.lineWidth = 1.2; ctx.strokeRect(x + 9.5 + bw, byL + 0.5, bw - 1, bhL - 1);
+          ctx.font = `600 10px ${pal.family}`; ctx.textAlign = 'center';
+          ctx.fillStyle = pal.text; ctx.fillText(b.vText, x + 7 + bw / 2, by - 4);
+          ctx.fillStyle = pal.accent; ctx.fillText(b.vLocalText, x + 9 + bw * 1.5, byL - 4);
+        } else {
+          ctx.fillStyle = col; ctx.globalAlpha = baseAlpha * (b.hollow ? 0.09 : 0.30);
+          ctx.fillRect(x + 7, by, sc.col - 14, bh);
+          ctx.globalAlpha = baseAlpha;
+          ctx.fillStyle = col; ctx.fillRect(x + 7, by, sc.col - 14, 2);
+          if (b.pinned) { ctx.strokeStyle = pal.text; ctx.lineWidth = 2; ctx.strokeRect(x + 6, by - 1, sc.col - 12, bh + 2); }
+          ctx.font = `650 ${Math.min(20, Math.max(10, Math.floor((sc.col - 14) / (b.vText.length * 0.6))))}px ${pal.family}`; ctx.fillStyle = pal.text; ctx.textAlign = 'center';
+          ctx.fillText(b.vText, x + sc.col / 2, by - 4);
+        }
+        ctx.globalAlpha = baseAlpha; ctx.fillStyle = pal.text;
         ctx.font = `600 12px ${pal.family}`; ctx.fillText(b.fam.slice(0, 10), x + sc.col / 2, sc.h - sc.label + 17);
+        if (b.priced || b.local2) {
+          const paired = b.priced && b.local2, pw = paired ? Math.max(8, (sc.col - 18) / 2) : sc.col - 22;
+          const pxL = paired ? x + 8 : x + 11, pxR = paired ? pxL + pw + 2 : x + 11;
+          ctx.font = `600 10px ${pal.family}`; ctx.textAlign = 'center';
+          if (b.priced) {
+            const ph = Math.max(2, b.q * sc.span2), py = sc.h - sc.base2 - ph;
+            ctx.fillStyle = col; ctx.globalAlpha = baseAlpha * 0.22; ctx.fillRect(pxL, py, pw, ph);
+            ctx.globalAlpha = baseAlpha; ctx.fillStyle = col; ctx.fillRect(pxL, py, pw, 2);
+            ctx.fillStyle = pal.text; ctx.fillText(b.v2Text, pxL + pw / 2, py - 4);
+          }
+          if (b.local2) {
+            const pl = Math.max(2, b.q2 * sc.span2), ply = sc.h - sc.base2 - pl;
+            ctx.fillStyle = pal.accent; ctx.globalAlpha = baseAlpha * 0.16; ctx.fillRect(pxR, ply, pw, pl);
+            ctx.globalAlpha = baseAlpha; ctx.strokeStyle = pal.accent; ctx.lineWidth = 1.2; ctx.strokeRect(pxR + 0.5, ply + 0.5, pw - 1, pl - 1);
+            ctx.fillStyle = pal.accent; ctx.fillText(b.v2LocalText, pxR + pw / 2, ply - 4);
+          }
+        }
       } else {
         const y = sc.pad + i * sc.step - sc.scroll, bw = Math.max(3, b.p * sc.rowW);
         ctx.fillStyle = col; ctx.globalAlpha *= (b.hollow ? 0.09 : 0.30);

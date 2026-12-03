@@ -120,7 +120,9 @@ i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-r
 #filters { width: 5.6em }
 /* the plan price: a small button with the price on it, so it reads as a figure, filled when a price is picked */
 #tierbtn { min-width: 3.9em; font-weight: 700; font-variant-numeric: tabular-nums; padding: 2px 6px }
-#cluster #tierbtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: Canvas }
+#cluster #tierbtn[aria-pressed="true"], #cluster #localbtn[aria-pressed="true"], #cluster #topcompare[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: Canvas }
+#barlocalbtn { border: 1px solid var(--edge); background: Canvas; font-weight: 600 }
+#barlocalbtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: Canvas }
 #apiseg { flex: none; border-color: var(--edge) }
 #apiseg .b { border: 0; font-weight: 600; padding-inline: 7px }
 #apiseg .b + .b { border-left: 1px solid var(--edge) }
@@ -253,11 +255,86 @@ svg .effort { fill: none; stroke-opacity: .75; stroke-width: 1.4; stroke-linecap
 .more { position: absolute; bottom: 0; height: clamp(104px, 18dvh, 176px); width: 22px; z-index: 2; padding: 0; border: 0; cursor: pointer; font-size: 18px; color: CanvasText }
 #lessbtn { left: 0; background: linear-gradient(to right, Canvas 35%, transparent) }
 #morebtn { right: 0; background: linear-gradient(to left, Canvas 35%, transparent) }
-#sheet { display: none; overflow-anchor: none }
+#sheet, #cmpview { display: none; overflow-anchor: none }
 .pad td { padding: 0; border: 0; background: none; pointer-events: none }
 tbody tr.pad:hover td { background: none }
 [data-sheet="table"] :is(#shelf, #subbar) { display: none }
 [data-sheet="table"] #sheet { display: block; flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin }
+[data-sheet="compare"] :is(#shelf, #subbar, #gridbar) { display: none }
+[data-sheet="compare"] #cmpview { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden }
+
+/* Head-to-head model comparison sheet (#cmpview) */
+#cmphead { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: Canvas }
+#cmphead .cmp-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px 1px 7px; border: 1px solid var(--edge); border-radius: 5px; background: var(--hover); font-weight: 600 }
+#cmphead .cmp-chip select { border: 0; background: transparent; padding: 0 2px; font-size: 11px; color: var(--dim); max-width: 115px }
+#cmphead .cmp-chip .b { padding: 0 4px; color: var(--dim) }
+#cmphead .cmp-chip .b:hover { color: CanvasText }
+#cmphead .cmp-acts { display: flex; align-items: center; gap: 4px; margin-left: auto; flex-wrap: wrap }
+#cmprig { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--hover) 45%, Canvas); font-size: 11.5px }
+#cmprig select { font-size: 11.5px; padding: 1px 5px; max-width: 190px }
+#cmprig .rig-meta { color: var(--dim); font-variant-numeric: tabular-nums }
+#cmprig .b[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: Canvas }
+#cmpbody { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px 18px; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin }
+.cmp-top { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 10px; align-items: start }
+@media (max-width: 1120px) { .cmp-top { grid-template-columns: 1fr } }
+.cmp-empty { display: flex; flex-direction: column; gap: 8px; max-width: 560px; margin: 12px auto; padding: 14px; border: 1px solid var(--line); border-radius: 8px }
+.cmp-empty h4 { margin: 0; font-size: 13.5px }
+.cmp-card { border: 1px solid var(--line); border-radius: 7px; padding: 9px 11px; background: Canvas }
+.cmp-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px }
+.cmp-card-head h4 { margin: 0; font-size: 12.5px; letter-spacing: .01em }
+.cmp-legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--dim); align-items: center }
+.cmp-legend span { display: inline-flex; align-items: center; gap: 4px }
+.cmp-sw { display: inline-block; width: 10px; height: 8px; border-radius: 2px }
+.cmp-sw.api { background: color-mix(in srgb, CanvasText 45%, transparent); border-right: 2px solid CanvasText }
+.cmp-sw.fast { background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--dim) 28%, transparent) 0 3px, transparent 3px 6px); border: 1px solid var(--edge) }
+.cmp-sw.sub { background: color-mix(in srgb, #1baf7a 32%, transparent); border-right: 2px solid #1baf7a }
+.cmp-sw.loc { background: color-mix(in srgb, var(--accent) 20%, transparent); border: 1.5px solid var(--accent) }
+.spd-grid { display: flex; flex-direction: column; gap: 10px }
+.spd-model { display: flex; flex-direction: column; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--line) }
+.spd-model:last-child { padding-bottom: 0; border-bottom: 0 }
+.spd-mhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-weight: 650 }
+.spd-mhead small { font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums }
+.spd-row { display: grid; grid-template-columns: 104px minmax(80px, 1fr) auto; align-items: center; gap: 8px; font-size: 11.5px; font-variant-numeric: tabular-nums }
+.spd-lbl { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.spd-track { position: relative; height: 15px; border-radius: 3px; background: color-mix(in srgb, var(--line) 55%, transparent); overflow: hidden }
+.spd-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; min-width: 2px; transition: width var(--move) var(--ease) }
+.spd-fill.api { background: color-mix(in srgb, var(--mc) 38%, transparent); border-right: 2px solid var(--mc) }
+.spd-fill.fast { background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--mc) 22%, transparent) 0 4px, transparent 4px 8px); border-right: 1.5px solid color-mix(in srgb, var(--mc) 75%, transparent) }
+.spd-fill.sub { background: color-mix(in srgb, #1baf7a 30%, transparent); border-right: 2px solid #1baf7a }
+.spd-fill.loc { background: color-mix(in srgb, var(--accent) 20%, transparent); box-shadow: inset 0 0 0 1.5px var(--accent) }
+.spd-val { display: flex; align-items: center; gap: 6px; white-space: nowrap; justify-content: flex-end; min-width: 190px }
+.spd-val strong { font-weight: 650 }
+.spd-val .ratio { padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 600; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent) }
+.spd-val .ratio.slow { background: var(--hover); color: var(--dim) }
+.spd-edit { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px }
+.spd-edit input { width: 58px; padding: 0 4px; height: 19px; font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; border-color: var(--edge) }
+.spd-edit input.has-val { border-color: var(--accent); font-weight: 650; color: var(--accent) }
+.spd-edit .b { padding: 0 4px; font-size: 11px; color: var(--dim) }
+.cmp-tbl-wrap { overflow-x: auto }
+.cmp-tbl { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; font-variant-numeric: tabular-nums; font-size: 12px }
+.cmp-tbl th, .cmp-tbl td { position: static; padding: 4px 8px; border-bottom: 1px solid var(--line); background: Canvas; white-space: nowrap; text-align: right }
+.cmp-tbl th:first-child, .cmp-tbl td:first-child { text-align: left; max-width: 240px; overflow: hidden; text-overflow: ellipsis }
+.cmp-tbl th { color: var(--dim); font-weight: 600; border-bottom-color: var(--edge) }
+.cmp-tbl td.win { font-weight: 700; color: var(--accent) }
+.cmp-tbl td.delta { color: var(--dim); font-size: 11px }
+.cmp-tbl td.delta.pos { color: #1baf7a; font-weight: 600 }
+.cmp-tbl td.delta.neg { color: #e34948; font-weight: 600 }
+.cmp-tbl .bname { all: unset; cursor: pointer; color: CanvasText; font-weight: 500; text-align: left; max-width: 230px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: bottom }
+.cmp-tbl .bname:hover { color: var(--accent); text-decoration: underline }
+.cmp-mbar { display: inline-block; vertical-align: middle; width: 46px; height: 6px; margin-left: 6px; border-radius: 3px; background: color-mix(in srgb, var(--line) 70%, transparent); overflow: hidden }
+.cmp-mbar > span { display: block; height: 100%; border-radius: 3px; background: var(--mc, var(--accent)) }
+.cmp-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 11.5px }
+.cmp-filters input[type="search"] { width: 14em; font-size: 11.5px; padding: 2px 6px }
+.cmp-cats { display: flex; flex-wrap: wrap; gap: 3px }
+.cmp-cats .b { border: 1px solid var(--line); font-size: 11px; padding: 1px 6px }
+.cmp-cats .b[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); color: CanvasText }
+.cmp-wins { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11.5px; color: var(--dim); align-items: center }
+.cmp-wins strong { color: CanvasText }
+#cmpbar { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--line); background: Canvas }
+#cmpbar .b { flex: 1; text-align: center; font-weight: 600 }
+#cmpbar .b.primary { background: var(--accent); border-color: var(--accent); color: Canvas }
+#loccustom { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; font-size: 11px }
+#loccustom .lc-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 6px; border-radius: 4px; background: var(--hover) }
 
 /* table */
 table { border-collapse: separate; border-spacing: 0; min-width: 100%; table-layout: fixed; font-variant-numeric: tabular-nums }
@@ -466,6 +543,8 @@ section.scroll { padding: 2px 10px 8px }
   <input id="q" type="search" placeholder="Search  /" aria-label="Search models, creators or plans; commas mean or">
   <span id="apiseg" class="seg slide" role="group" aria-label="Which prices are shown"><button class="b" data-act="basis" data-id="sub" title="Sub only: hide the models priced at API rates (a lab with no plan near the price on the button beside it)">Sub</button><button class="b" data-act="basis" data-id="both" title="Both: every model, the API-priced ones ringed">Both</button><button class="b" data-act="basis" data-id="api" title="API only: show just the models priced at API rates">API</button></span>
   <button id="tierbtn" class="b" data-act="nexttier" title="Subscription plan on every lab: the plan nearest $200 a month. Click to cycle Top, $20, $100, $200">$200</button>
+  <button id="localbtn" class="b" data-act="localboth" title="Overlay your Local hardware speeds &amp; costs alongside API/Sub on charts and vertical bars (right-click to edit your rig)">+ Local</button>
+  <button id="topcompare" class="b" popovertarget="compare" title="Compare models side-by-side: benchmarks, API/Sub speeds &amp; Local speeds (c)">Compare</button>
   <button id="trimbtn" class="b" data-act="toggle" data-id="trim" title="Fit the chart to the frontier: a dot far past its end goes to the edge of the chart with one arrow, the farther the dot the nearer the edge, and says how far. The vertical axis is never touched. Off: every dot where it belongs. Pinned dots always stay where they are">Edge outliers</button>
   <button id="filters" class="b" popovertarget="panel">Filters</button>
   <button id="viewmenu" class="b" popovertarget="viewpop" title="What is drawn, Compare, Views, the table, sources and help">View</button>
@@ -481,7 +560,8 @@ section.scroll { padding: 2px 10px 8px }
     </div>
     <div id="hudbottom" class="hud">
       <span id="kind" class="seg kind" role="group" aria-label="Chart type"><button class="b" data-act="kind" data-id="dots" title="Every model a dot, on two axes (v)">Dots</button><button class="b" data-act="kind" data-id="vert" title="Every model a vertical bar, best first from the left, sorted by the vertical metric (v)">Vertical</button><button class="b" data-act="kind" data-id="deck" title="Vertical bars with the benchmarks raised under them in three to five rows: click one and the bars change at once (v)">Expanded</button></span>
-      <span id="pricebars" class="seg kind" role="group" aria-label="Price bars over the vertical bars" hidden><button class="b" data-act="pricebars" data-id="sub_cost" title="A second set of bars over the first: each model's price per task on its plan, in the same column (click again to hide)">Sub $</button><button class="b" data-act="pricebars" data-id="cost" title="A second set of bars over the first: each model's price per task at the API list price, in the same column (click again to hide)">API $</button></span>
+      <span id="pricebars" class="seg kind" role="group" aria-label="Second set of bars over the vertical bars" hidden><button class="b" data-act="pricebars" data-id="sub_cost" title="A second set of bars over the first: each model's price per task on its plan, in the same column (click again to hide)">Sub $</button><button class="b" data-act="pricebars" data-id="cost" title="A second set of bars over the first: each model's price per task at the API list price, in the same column (click again to hide)">API $</button><button class="b" data-act="pricebars" data-id="speed" title="A second set of bars over the first: each model's output tokens per second (with + Local, shows API/Sub and Local tok/s side-by-side)">Tok/s</button></span>
+      <button id="barlocalbtn" class="b" data-act="localboth" hidden title="Show your Local hardware speed or cost beside each API/Sub bar on the same scale">+ Local</button>
       <span id="zoomhint" aria-hidden="true">Ctrl + scroll to zoom</span>
       <span class="push"></span>
       <span id="xgroup">
@@ -515,6 +595,11 @@ section.scroll { padding: 2px 10px 8px }
         <thead><tr id="head"><th id="tslot"><button id="addcol" class="b boxed" data-act="addcol">+ Column</button></th></tr></thead>
         <tbody id="body"></tbody>
       </table>
+    </div>
+    <div id="cmpview">
+      <div id="cmphead"></div>
+      <div id="cmprig"></div>
+      <div id="cmpbody" class="fy-b"></div>
     </div>
   </section>
 </main>
@@ -569,6 +654,10 @@ section.scroll { padding: 2px 10px 8px }
   <div id="presets"></div>
   <div id="families"></div>
   <small id="cnote"></small>
+  <div id="cmpbar">
+    <button class="b boxed primary" data-act="opencmp" title="Open the full side-by-side comparison sheet (API/Sub speeds, Local speeds, costs, specs &amp; all benchmarks)">Side-by-side sheet</button>
+    <button class="b boxed" data-act="cmplocal" title="Compare with API/Sub + Local speeds overlaid on charts and bars">+ Local speeds</button>
+  </div>
 </div>
 
 <div id="help" popover>
@@ -660,6 +749,7 @@ section.scroll { padding: 2px 10px 8px }
       <span title="Type the tok/s you really get on one model, speculative decoding and all, and every estimate is scaled to match it, with no limits; Speed × is then ignored">Measured</span><span class="row2"><input data-loc="calModel" list="locmodels" placeholder="optional: model you timed" aria-label="A model you timed"><select data-loc="calQuant" class="narrow" aria-label="Its quantization"><option>Q8</option><option>Q6</option><option>Q5</option><option>Q4</option><option>NVFP4</option><option>MXFP4</option><option>AWQ</option><option>FP8</option><option>BF16</option><option>Q3</option><option>Q2</option><option>Q1</option><option value="bits">bits</option></select><input type="number" step="1" min="0" data-loc="calTps" class="narrow" placeholder="tok/s" aria-label="Its tokens per second"></span>
     </div>
     <div class="lochead"><label><input type="checkbox" data-loc="fitOnly"> Only show models that fit</label><small id="loccal"></small></div>
+    <div id="loccustom"></div>
     <div class="row2 locask"><button class="b boxed" data-act="locprompt" title="Copy a prompt that has your own LLM interview you, walk you through measuring your power draw and speed, and answer in one line this box reads">Ask your LLM</button><input id="locpaste" type="text" placeholder="then paste its reply, or type: 5090, 400W, 15c" aria-label="Paste your LLM's reply, or a shorthand such as 5090, 400W, 15c"></div>
     <details id="locadv">
       <summary>Tuning</summary>

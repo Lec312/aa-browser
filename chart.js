@@ -317,7 +317,7 @@ const Chart = (() => {
   // page and one for the dark. With `compare`
   // the chart compares families instead: every dot shows, each family's efforts are joined and named,
   // and there is no frontier.
-  function draw({ points: every, keep, w, h, margin: m, x, y, mode, zoom, big, show, pins, mark, compare, api }) {
+  function draw({ points: every, keep, w, h, margin: m, x, y, mode, zoom, big, show, pins, mark, compare, api, localTwins }) {
     // Over time the frontier is each new record, so there the earlier date is the better one. Two scores on
     // one scale (a domain ECI against ECI) have no trade-off between them: they get a line of equality instead.
     const twin = !!x.scale && x.scale === y.scale, way = c => c.low || c.f === 'd' ? -1 : 1;
@@ -361,7 +361,9 @@ const Chart = (() => {
     const zone = !edge.size ? 0 : big ? Math.round(Math.min(140, Math.max(80, iw * 0.08))) : Math.round(Math.min(32, Math.max(22, iw * 0.11)));
     const [zl, zr] = [side(-1) ? zone / iw : 0, side(1) ? zone / iw : 0];
     const near = edge.size || tail.size ? points.filter(p => !edge.has(p) && !tail.has(p)) : points;
-    const [across0, up0] = [near.map(p => p.x), points.map(p => p.y)], room = { l: (big ? 10 : 4) / iw, r: zr || tail.size ? 0.012 : focus ? REACH.pad : undefined, zl, zr, tail: tail.size ? Math.max(...[...tail].map(p => p.x)) : 0, share: TAIL };  // a far dots' strip is gap enough at the right
+    const twinPts = big && localTwins?.size ? near.map(p => { const tw = localTwins.get(p.r.slug); return tw ? { p, ...tw } : null; }).filter(Boolean) : [];
+    const across0 = [...near.map(p => p.x), ...twinPts.map(t => t.lx)], up0 = [...points.map(p => p.y), ...twinPts.map(t => t.ly)];
+    const room = { l: (big ? 10 : 4) / iw, r: zr || tail.size ? 0.012 : focus ? REACH.pad : undefined, zl, zr, tail: tail.size ? Math.max(...[...tail].map(p => p.x)) : 0, share: TAIL };  // a far dots' strip is gap enough at the right
     const sx = scale(across0, mode.x, zoom?.x, x.f === 'd', room), sy = scale(up0, mode.y, zoom?.y, y.f === 'd');
     // how far off the chart each far dot is, in lengths of the chart's own dots past their end (on the axis's own scale, log or not), and `away`,
     // how far along the far dots' strip that puts it, 0..1: the log of the distance, so a tenth of a chart past the end is not lost beside
@@ -459,12 +461,26 @@ const Chart = (() => {
     // The frontier is what the chart is about: when it is shown, its dots glow and every other dot is quieter (`soft`).
     const quiet = p => best.length > 0 && !ringed.has(p) && !pins.has(p.r.slug);
     // a dot says which model it is, and where; the large chart's are also what a redraw glides from
+    const localPlaced = [];
     for (const d of dots) {
       const dot = { x: d.px, y: d.py, r: d.r ?? d.size, shape: d.m.shape, hollow: !!d.m.hollow, pinned: d.pinned, c: d.m.pair,
         slug: d.p.r.slug, model: d.p.r.model, front: ringed.has(d.p), soft: quiet(d.p), api: !!api?.(d.p.r), reach: d.reach, edge: d.edge && [d.edge[0], d.edge[1], lengthOf(d.p), d.edge[2]] };  // across, down, the arrow's length, how far off
       scene.dots.push(dot);
       scene.bySlug?.set(dot.slug, dot);  // the large chart's, which is what a drawing glides from and to
       scene.models.add(dot.model);
+    }
+    if (twinPts.length) {
+      for (const t of twinPts) {
+        const lpx = X(t.lx), lpy = Y(t.ly);
+        if (!inside(lpx, lpy)) continue;
+        const p = t.p, m = mark(p.r), pinned = pins.has(p.r.slug), r0 = Math.max(3.2, (scene.bySlug?.get(p.r.slug)?.r ?? radius));
+        scene.lines.push({ model: p.r.model, ids: [p.r.slug, t.slug], pts: [[ax(p), ay(p)], [lpx, lpy]], c: m.pair, dash: '2 3', family: !!compare, localLink: true });
+        const ldot = { x: lpx, y: lpy, r: r0, shape: m.shape, hollow: true, pinned, c: m.pair,
+          slug: t.slug, model: p.r.model, front: false, soft: quiet(p), api: false, local: true, reach: reach(m.shape), edge: null };
+        scene.dots.push(ldot);
+        scene.bySlug?.set(ldot.slug, ldot);
+        localPlaced.push({ p, t, px: lpx, py: lpy, r: r0, reach: ldot.reach });
+      }
     }
     if (big) {
       const room = d => { const e = (d.r ?? d.size) * d.reach; return [d.px - e, d.py - e, d.px + e, d.py + e]; };
@@ -473,6 +489,11 @@ const Chart = (() => {
         const [x1, y1, x2, y2] = [ax(chain[i - 1]), ay(chain[i - 1]), ax(chain[i]), ay(chain[i])];
         legs.add([Math.min(x1, x2) - 3, y1 - 3, Math.max(x1, x2) + 3, y1 + 3]);
         legs.add([x2 - 3, Math.min(y1, y2) - 3, x2 + 3, Math.max(y1, y2) + 3]);
+      }
+      for (const lp of localPlaced) {
+        const x1 = ax(lp.p), y1 = ay(lp.p), x2 = lp.px, y2 = lp.py;
+        legs.add([Math.min(x1, x2) - 3, Math.min(y1, y2) - 3, Math.max(x1, x2) + 3, Math.max(y1, y2) + 3]);
+        taken.add([lp.px - lp.r * lp.reach - 3, lp.py - lp.r * lp.reach - 3, lp.px + lp.r * lp.reach + 3, lp.py + lp.r * lp.reach + 3]);
       }
       for (const d of dots) {
         (compare || rank(d.p) ? taken : others).add(room(d));
@@ -567,12 +588,30 @@ const Chart = (() => {
           }
         }
       }
+      if (localPlaced.length && show.labels) {
+        const showAllLoc = compare || points.length <= 24;
+        for (const lp of localPlaced) {
+          if (!showAllLoc && !pins.has(lp.p.r.slug) && !ringed.has(lp.p)) continue;
+          const txt = lp.t.label || 'Local', width = txt.length * 5.8;
+          const { pair, inkPair } = mark(lp.p.r);
+          for (const [side, dy, off] of NEAR) {
+            const at = lp.px + [1, 0, -1][side * 2] * (off ?? 8), left = at - width * side;
+            const box = [left, lp.py + dy - 9, left + width, lp.py + dy + 3];
+            if (box[0] < m.l || box[2] > w - 2 || box[1] < m.t - 8 || box[3] > m.t + ih) continue;
+            if (taken.hits(box) || legs.hits(box)) continue;
+            taken.add(box);
+            scene.notes.push({ x: at, y: lp.py + dy, text: txt, slug: lp.t.slug, align: ['left', 'center', 'right'][side * 2], ink: inkPair, soft: quiet(lp.p), back: pins.size > 0 && !pins.has(lp.p.r.slug), lead: null });
+            break;
+          }
+        }
+      }
     }
     return {
       scene, sx, sy, area: scene.area, shown: points.length, far, apis: scene.dots.reduce((n, d) => n + d.api, 0),
       // what each scale would do to this chart's axes, for the strips on the switches (the large chart's only)
       ramps: big ? { x: ramp(across0, zoom?.x, x.f === 'd'), y: ramp(up0, zoom?.y, y.f === 'd') } : null,
-      marks: ordered.map(p => ({ px: ax(p), py: ay(p), r: p.r })).filter(k => inside(k.px, k.py)),
+      marks: [...ordered.map(p => ({ px: ax(p), py: ay(p), r: p.r })).filter(k => inside(k.px, k.py)),
+        ...localPlaced.map(lp => ({ px: lp.px, py: lp.py, r: lp.p.r, localTwin: true }))],
     };
   }
 

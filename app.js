@@ -28,7 +28,7 @@ const SUBSCRIPTION = [
   url: k === 'sub_tps' || k === 'sub_turn' || k === 'sub_ratio' ? 'https://slopalytics.com' : undefined }));
 const LOCAL_COLS = [
   ['local_cost', '$', true, 'Local $/task'], ['local_price', '$', true, 'Local $/M'],
-  ['local_tps', 'i', false, 'Local tok/s'], ['local_q', 't', false, 'Local precision'],
+  ['local_tps', 'i', false, 'Local tok/s'], ['local_time', 's', true, 'Local s/task'], ['local_q', 't', false, 'Local precision'],
 ].map(([k, f, low, l]) => ({ k, f, low, l, g: 'Local', free: k === 'local_cost' || k === 'local_price' }));
 // Epoch AI's figures, one score per model: the index (ECI), its domain versions, training compute, and the
 // benchmark results the index is fitted to. `scale: 'eci'` marks scores on one scale, which stays linear.
@@ -302,7 +302,8 @@ const DEFAULT = {
   x: 'sub_cost', y: 'ii', xscale: 'lin', yscale: 'lin', zoom: null, frontier: true, labels: true, lines: true, trim: true,  // scale: lin, log or toe
   bars: false,  // the large chart as bars, sorted by the vertical metric, instead of dots
   vert: false,  // the bars stand up, left to right, instead of lying in a list (only with bars)
-  priceBars: 'sub_cost',  // standing bars, not raised: a second set over them, each model's price in the same column ('sub_cost', 'cost' or '' for none)
+  priceBars: 'sub_cost',  // standing bars, not raised: a second set over them, each model's price or speed in the same column ('sub_cost', 'cost', 'speed' or '' for none)
+  localBoth: false,  // overlay Local speeds & costs alongside API/Sub on charts and vertical bars
   tx: ['sub_cost', 'cost', 'time', 'speed', 'price_in', 'price_out', 'out_tokens', 'ctx', 'openness', 'params'], ty: ['ii'],
   cols: ['ii', 'eci', 'sub_cost', 'cost', 'sub_x', 'plan', 'time', 'speed', 'price_in', 'price_out', 'ctx', 'hle_d', 'tb41', 'gdpval'],
   sort: 'ii', dir: -1,
@@ -347,6 +348,8 @@ function clean(saved) {  // links and storage are untrusted: keep only values sh
   const taken = new Set();
   s.compare = Object.fromEntries(Object.entries(s.compare).filter(([model, slot]) =>
     models.has(model) && Number.isInteger(slot) && slot >= 0 && slot < SERIES.length && !taken.has(slot) && !!taken.add(slot)));
+  if (!['graphs', 'table', 'compare'].includes(s.view)) s.view = DEFAULT.view;
+  if (!['', 'sub_cost', 'cost', 'speed'].includes(s.priceBars)) s.priceBars = DEFAULT.priceBars;
   if (s.bars) s.vert = true;  // links and saved views from when bars could also lie in a list: they stand up now
   s.tab = MOVED[s.tab] ?? s.tab;  // a link or saved view made under an older name for the category
   if (![...SPECIAL, 'pairs', ...tabs].includes(s.tab)) s.tab = DEFAULT.tab;
@@ -492,7 +495,7 @@ const GPU_PRESETS = [
 ];
 const GPU_BY_ID = new Map(GPU_PRESETS.map(p => [p[0], p]));
 // 17¢ is the US average residential rate (EIA, 2026). 32 GB of system RAM is what most machines have; a big MoE spills its experts into it.
-const LOCAL_DEFAULT = { on: false, preset: 'rtx5090', name: 'RTX 5090 (32 GB)', count: 1, vram: 32, bw: 1792, watts: 475, cents: 17, prec: 'fit:Q4', bits: 2.5, spec: 1, ram: 32, ram_bw: 80, fitOnly: false, calModel: '', calQuant: 'Q4', calTps: 0 };
+const LOCAL_DEFAULT = { on: false, preset: 'rtx5090', name: 'RTX 5090 (32 GB)', count: 1, vram: 32, bw: 1792, watts: 475, cents: 17, prec: 'fit:Q4', bits: 2.5, spec: 1, ram: 32, ram_bw: 80, fitOnly: false, calModel: '', calQuant: 'Q4', calTps: 0, customTps: {} };
 const LOCAL_PROMPT = `I want to price running open-weight LLMs on my own hardware for BenchHub (lec312.github.io/benchhub). Interview me in at most five short questions, then reply with one line of JSON and nothing else.
 
 Ask about: my GPU model and how many; any power limit or undervolt; my system RAM; the app I run models in (LM Studio, llama.cpp, Ollama, vLLM, SGLang, Basalt...) and whether it uses speculative decoding (MTP, EAGLE, DSpark, a draft model); my electricity rate.
@@ -520,6 +523,7 @@ const fmtOf = s => FORMAT_NAMES.find(([pattern]) => pattern.test(String(s ?? '')
 const kvPerToken = active => 40e-6 * Math.sqrt(active), KV_FIT = 32768, KV_READ = 4096;
 const gangOf = n => 1 + 0.75 * (n - 1);  // tensor-parallel: each added GPU brings about 3/4 of one more card's bandwidth
 let L = { ...LOCAL_DEFAULT, ...(store.get('aa-rig') || {}) };  // a new key: 'aa-local' held the old precision names and no RAM
+L.customTps = L.customTps && typeof L.customTps === 'object' ? { ...L.customTps } : {};
 const saveLocal = () => store.set('aa-rig', L);
 function applyPreset(id, count = L.count) {
   const wasUnified = !!GPU_BY_ID.get(L.preset)?.[5];
@@ -580,17 +584,18 @@ function parseLocalPaste(raw) {
 let calib = 1, calibNote = '';  // measured ÷ estimated tok/s on the model the user timed: it scales every estimate to their rig
 // force: a format to price at whatever fits, for timing one model; otherwise L.prec ('fit:Q4': the best that fits, down to Q4; 'is:NVFP4')
 function estimateLocal(r, force) {
-  if (!r.open || !(r.params > 0)) return null;
-  const params = r.params, isMoe = r.active > 0 && r.active < params, active = isMoe ? r.active : params, nat = nativeOf(r);
-  const vram = Math.max(1, +L.vram || 24), bwEff = Math.max(10, +L.bw || 1000) * 0.75, kv = kvPerToken(active);
+  const custom = !force && L.customTps && +L.customTps[r.model] > 0 ? +L.customTps[r.model] : 0;
+  if ((!r.open || !(r.params > 0)) && !custom) return null;
+  const params = r.params > 0 ? r.params : 0, isMoe = r.active > 0 && r.active < params, active = isMoe ? r.active : params, nat = nativeOf(r);
+  const vram = Math.max(1, +L.vram || 24), bwEff = Math.max(10, +L.bw || 1000) * 0.75, kv = kvPerToken(active || 1);
   const usable = Math.max(0, vram - Math.min(2, vram * 0.12) - 1 - KV_FIT * kv);  // OS and display, runtime buffers, a 32k context
   const ramGb = GPU_BY_ID.get(L.preset)?.[5] ? 0 : Math.max(0, +L.ram || 0), spare = ramGb - Math.min(8, ramGb / 4);  // what the OS leaves
   const [mode, want] = (force ? 'is:' + force : L.prec).split(':');
   const bits = Math.max(0.01, +L.bits || 2.5), typed = [`${bits} bits`, bits];  // any precision the user types, 0.1 bits or 32
   const names = mode !== 'fit' ? [want === 'native' ? nat[0] : want] : want === 'bits' ? LADDER.filter(f => FORMATS[f] > bits).concat('bits') : LADDER.slice(0, LADDER.indexOf(want) + 1);
   const formats = names.map(f => f === 'bits' ? (bits > nat[1] ? nat : typed) : f === nat[0] || FORMATS[f] > nat[1] ? nat : [f, FORMATS[f]]);
-  let chosen = formats.find(([, bpw]) => params * bpw / 8 <= usable), ramFrac = 0;
-  if (!chosen && force) chosen = formats[0];  // the user ran it, so it fits their context
+  let chosen = params > 0 ? formats.find(([, bpw]) => params * bpw / 8 <= usable) : formats[0], ramFrac = 0;
+  if (!chosen && (force || custom)) chosen = formats[formats.length - 1];  // the user ran it, so it fits their context
   if (!chosen) {  // spill the leanest allowed format into system RAM
     const lean = formats[formats.length - 1], wGb = params * lean[1] / 8;
     if (!(spare > 0) || wGb > usable + spare) return null;
@@ -598,22 +603,25 @@ function estimateLocal(r, force) {
     ramFrac = 1 - usable / wGb;
   }
   const [q, bpw] = chosen, wGb = params * bpw / 8, activeGb = active * bpw / 8;
+  if (custom && wGb > usable && spare > 0) ramFrac = Math.min(0.95, Math.max(0, 1 - usable / wGb));
   const tVram = (activeGb * (1 - ramFrac) + KV_READ * kv) / bwEff;
   const tRam = ramFrac > 0 ? (activeGb * ramFrac) / Math.max(10, +L.ram_bw || 80) : 0;
   const tOvh = isMoe ? 0.0022 : 0.0015;  // kernel launch / MoE router latency floor
   const tBase = tVram + tRam + tOvh;
-  const tps = (force ? 1 : calibNote.startsWith('speeds') ? calib : +L.spec || 1) / tBase;  // a measured speed already holds any speculative decoding
+  const tps = custom || (force ? 1 : calibNote.startsWith('speeds') ? calib : +L.spec || 1) / tBase;  // a measured speed already holds any speculative decoding
   // A decoding GPU draws near its limit even when memory is not the bottleneck (an RTX 5090 decoding Inkling 2 Mini at 400 W drew
   // 383 to 391 W), so its draw falls only while it waits on system RAM, and the CPU streaming the spilled weights adds about 60 W.
   const watts = Math.max(0, (+L.watts || 0) * (tVram + tOvh) / tBase + 60 * tRam / tBase);
   const kwh = Math.max(0, (+L.cents || 0) / 100);
   const priceOut = (watts * kwh) / (3.6 * tps);  // $/M output tokens: W x $/kWh / (3.6 x tok/s)
   const cost = r.out_tokens > 0 ? priceOut * (r.out_tokens / 1e6) : undefined;
+  const time = r.out_tokens > 0 && tps > 0 ? r.out_tokens / tps : undefined;
   const offl = ramFrac > 0 ? ` · ${Math.round(ramFrac * 100)}% in RAM` : '';
   const gang = L.count > 1 ? ` · ${L.count} GPUs tensor-parallel` : '';
   const lossy = bpw < 4 && q !== nat[0] ? ` · AA scored it at ${nat[0]}: expect a lower score` : '';  // below 4 bits quality falls off
-  const note = `Local · ${q}${offl} · ~${Math.round(tps)} tok/s · ${Math.round(watts)}W @ ${+L.cents}¢/kWh · ${wGb.toFixed(1)} GB${gang}${lossy}`;
-  return { q, tps, watts, priceOut, cost, note };
+  const tpsTag = custom ? `${Math.round(tps)} tok/s (measured)` : `~${Math.round(tps)} tok/s`;
+  const note = `Local · ${q}${offl} · ${tpsTag} · ${Math.round(watts)}W @ ${+L.cents}¢/kWh${wGb > 0 ? ` · ${wGb.toFixed(1)} GB` : ''}${gang}${lossy}`;
+  return { q, tps, watts, priceOut, cost, time, wGb, ramFrac, measured: !!custom, note };
 }
 function calibrate() {
   calib = 1; calibNote = '';
@@ -770,7 +778,9 @@ function applyPlans() {
     if (loc) {
       if (rows.includes(r)) { localFitCount++; if (loc.cost !== undefined) localPriced++; }
       r.local_tps = loc.tps; r.local_price = loc.priceOut; r.local_q = loc.q; r.localNote = loc.note;
+      r.localMeasured = loc.measured; r.localGb = loc.wGb; r.localRamFrac = loc.ramFrac;
       if (loc.cost !== undefined) r.local_cost = loc.cost; else delete r.local_cost;
+      if (loc.time !== undefined) r.local_time = loc.time; else delete r.local_time;
       if (L.on) {
         r.localUsed = true;
         r.price_out = loc.priceOut;
@@ -784,7 +794,8 @@ function applyPlans() {
         r.planNote = loc.note;
       }
     } else {
-      delete r.local_tps; delete r.local_price; delete r.local_cost; delete r.local_q; delete r.localNote;
+      delete r.local_tps; delete r.local_price; delete r.local_cost; delete r.local_time; delete r.local_q; delete r.localNote;
+      r.localMeasured = false; r.localGb = 0; r.localRamFrac = 0;
     }
   }
 }
@@ -814,7 +825,8 @@ const isPlan = k => COL.get(k).g === 'Subscription' || COL.get(k).priced;
 function show(r, k) {  // ≈ marks a plan share, local estimate, or backfilled speed/time
   if (r[k] === undefined) return '–';
   const c = COL.get(k), text = r[k] === 0 && c.free ? 'free' : FMT[c.f](r[k]);
-  const approx = c.f !== 't' && ((r.planNote && isPlan(k)) || c.g === 'Local' || (r.localUsed && isCostCol(k))
+  const localEst = c.g === 'Local' && !(k === 'local_tps' && r.localMeasured);
+  const approx = c.f !== 't' && ((r.planNote && isPlan(k)) || localEst || (r.localUsed && isCostCol(k))
     || (k === 'speed' && r.speedNote) || (k === 'ttft' && r.ttftNote) || (k === 'time' && r.timeNote));
   return approx ? '≈' + text : text;
 }
@@ -1051,7 +1063,8 @@ const number = (r, k) => reader(k)(r);
 const read = keys => JSON.stringify(keys.map(k => S[k]));
 const FILTERS = ['q', 'open', 'reasoning', 'latest', 'retired', 'priced', 'apiOnly', 'mine', 'plans', 'tier', 'pinnedOnly', 'pins', 'ranges', 'labs', 'labsOnly', 'hidden'];
 const STAGE = [...FILTERS, 'compare', 'efforts', 'lines', 'view'];  // what decides the rows each chart is drawn from
-const SHOWN = ['xscale', 'yscale', 'trim', 'frontier', 'labels', 'lines'];  // with the zoom, the rest of what the large chart reads
+const SHOWN = ['xscale', 'yscale', 'trim', 'frontier', 'labels', 'lines', 'localBoth'];  // with the zoom, the rest of what the large chart reads
+const LOCAL_TWIN = { speed: 'local_tps', sub_tps: 'local_tps', speed_max: 'local_tps', time: 'local_time', sub_cost: 'local_cost', cost: 'local_cost', price_out: 'local_price' };
 
 // Sizes are kept as the page last reported them. Asking the page for one after anything has been written makes the
 // browser lay all of it out on the spot, so drawing never asks: a ResizeObserver says when one has really changed.
@@ -1067,7 +1080,7 @@ function takeDims() {  // 0 if no size moved, 2 if the large chart's own did, 1 
 
 // A small chart is drawn again only when what it shows may have changed. Its key is the state that can change
 // it: all of S but what only the large chart, the table or the grid's own layout read, and the chart's size.
-const NOT_IN_SMALL = new Set(['view', 'x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'cols', 'sort', 'dir', 'tab', 'find', 'fam', 'bx', 'ebx', 'own',
+const NOT_IN_SMALL = new Set(['view', 'x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'localBoth', 'cols', 'sort', 'dir', 'tab', 'find', 'fam', 'bx', 'ebx', 'own',
   'splits', 'allBench', 'tx', 'ty', 'expanded', 'split']);
 const SMALL = Object.keys(DEFAULT).filter(k => !NOT_IN_SMALL.has(k));
 const smallKey = size => JSON.stringify([size, $('app').dataset.sheet, SMALL.map(k => S[k])]);
@@ -1087,6 +1100,20 @@ function chartOf(x, y, big, { size, zoom = big ? S.zoom : null, key }) {
     const keep = new Set(best.values());
     points = points.filter(p => keep.has(p) || S.pins.includes(p.r.slug));
   }
+  let localTwins = null;
+  if (big && S.localBoth && (LOCAL_TWIN[x] || LOCAL_TWIN[y])) {
+    const lxKey = LOCAL_TWIN[x], lyKey = LOCAL_TWIN[y];
+    const atLX = lxKey ? reader(lxKey) : null, atLY = lyKey ? reader(lyKey) : null;
+    localTwins = new Map();
+    for (const p of points) {
+      if (!p.r.localFit) continue;
+      const lx = atLX ? atLX(p.r) : p.x, ly = atLY ? atLY(p.r) : p.y;
+      if (Number.isFinite(lx) && Number.isFinite(ly) && (lx !== p.x || ly !== p.y)) {
+        const kShow = lxKey || lyKey;
+        localTwins.set(p.r.slug, { slug: p.r.slug + '@local', lx, ly, label: (comparing() ? `${shortFamily(p.r)} · ` : '') + `Local ${show(p.r, kShow)}` });
+      }
+    }
+  }
   const drawing = Chart.draw({
     points, keep: r => base.has(r), w, h, big, x: COL.get(x), y: COL.get(y),
     margin: big ? { l: 50, r: 14, t: dims.top + 12, b: dims.bottom + 18 }
@@ -1094,6 +1121,7 @@ function chartOf(x, y, big, { size, zoom = big ? S.zoom : null, key }) {
     mode: { x: modeOf('x', x), y: modeOf('y', y) }, zoom,
     show: timeline ? { ...S, lines: false } : S, pins: new Set(S.pins), mark: markOf, compare: comparing(),
     api: isPlan(x) || isPlan(y) ? atApiRate : null,  // on a chart of plan prices, the dots that are the API's are ringed
+    localTwins,
   });
   return { ...drawing, x, y, every, compared: comparing(), key };
 }
@@ -1170,7 +1198,7 @@ function drawLarge(x = S.x, y = S.y) {
   const host = bars ? $('bars') : $('plot');
   setHidden($('plot'), bars);
   setHidden($('bars'), !bars);
-  if (!bars || !S.vert) setHidden($('rail'), true);
+  if (!bars || !S.vert) { setHidden($('rail'), true); setHidden($('barcap'), true); }
   $('plot').parentElement.toggleAttribute('data-bars', bars);
   if (bars) drawBars(x, y); else bigChart(x, y, peeking);
   const drawing = drawn.get(host);
@@ -1339,7 +1367,10 @@ function drawBars(x, y) {
   const way = c => c.low || c.f === 'd' ? -1 : 1, twin = !!cx.scale && cx.scale === cy.scale;
   const front = new Set(comparing() || twin ? [] : Chart.frontier(points.filter(p => Number.isFinite(p.x)), way(cx), way(cy)).map(p => p.r));
   const list = points.filter(p => base.has(p.r) || front.has(p.r)).sort((a, b) => (b.y - a.y) * (cy.low ? -1 : 1));
-  const values = list.map(p => p.y), top = Math.max(...values), bottom = Math.min(...values), floor = Math.min(0, bottom);
+  const mainLocalKey = vert && S.localBoth ? LOCAL_TWIN[y] : '', atMainLocal = mainLocalKey ? reader(mainLocalKey) : null;
+  const mainLocals = atMainLocal ? list.map(p => p.r.localFit ? atMainLocal(p.r) : NaN) : [];
+  const values = [...list.map(p => p.y), ...mainLocals.filter(Number.isFinite)];
+  const top = Math.max(...values), bottom = Math.min(...values), floor = Math.min(0, bottom);
   const log = modeOf('y', y) === 'log' && cy.f !== 'd' && values.length > 0 && values.every(v => v >= 0) && values.some(v => v > 0);  // (a toe has no bars: they start at zero)
   const least = log ? Math.min(...values.filter(v => v > 0)) / 2 : 0;
   const along = cy.f === 'd' ? v => (v - bottom + 30 * 864e5) / (top - bottom + 30 * 864e5)  // dates: the oldest keeps a stub
@@ -1351,21 +1382,31 @@ function drawBars(x, y) {
   // the page's as last reported (dims), since asking for one here would lay out the list that was just written.
   const top0 = dims.top + 6, bottom0 = dims.bottom + 6 + ($('hidenote').hidden ? 0 : 28), n = list.length || 1;
   // standing bars take a third of the screen, names and all, and no more: they are wide enough for a name of two short lines
-  // (the model, then its effort) at 12 px, 66 to 80 px, and the list scrolls sideways
-  const col = Math.max(66, Math.min(80, Math.floor((dims.w - 16) / n))), font = `600 12px ${barFontFamily ||= getComputedStyle(box).fontFamily}`;
+  // (the model, then its effort) at 12 px, 66 to 80 px (up to 132 px when comparing a few models), and the list scrolls sideways
+  const colMax = comparing() && list.length <= 10 ? 132 : 80;
+  const col = Math.max(66, Math.min(colMax, Math.floor((dims.w - 16) / n))), font = `600 12px ${barFontFamily ||= getComputedStyle(box).fontFamily}`;
   const lines = vert ? Math.max(2, ...list.map(p => nameLines(barName(p.r)[0], barName(p.r)[1], col - 14, font))) : 0;
   const label = lines * 14 + 38;  // the rows of names, and under them the rail
   // standing bars: a third of the screen at most; with a second set over them, the two share all the room (both as tall as each other)
-  const avail = dims.h - top0 - bottom0, both = vert && !S.expanded && !!S.priceBars && avail >= 520;
+  const avail = dims.h - top0 - bottom0, minAvail = S.view === 'compare' ? 310 : 520, both = vert && !S.expanded && !!S.priceBars && avail >= minAvail;
   const boxH = both ? Math.floor((avail + label - 16) / 2) : Math.max(120, Math.min(avail, Math.round(Math.max(240, innerHeight * 0.33))));
   // The second set of bars, over the first (standing bars that are not raised, bottom-anchored so the room is over them): each model's price
-  // in its column, on its own baseline. Prices run over orders of magnitude, so the scale ends at the 80th percentile of those shown and a
-  // dearer bar is cut off there (it fades at the top, and its figure says the rest). It is as tall as the first set.
+  // or output tok/s in its column, on its own baseline (plus paired Local bar beside it when + Local is enabled).
   const span = boxH - label - 34, deck = S.expanded;
-  const base2 = boxH + 18, span2 = span - 22;  // the caption has its own row over the tallest price bar and its figure
-  const priceKey = both && span2 >= 70 ? S.priceBars : '', atPrice = priceKey && reader(priceKey);
-  const prices = priceKey ? list.map(p => atPrice(p.r)) : [], shown = prices.filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
-  const cap = shown.length ? shown[Math.floor((shown.length - 1) * 0.8)] : 0, priceOn = !!priceKey && cap > 0;
+  const base2 = boxH + 18, span2 = span - 22;  // the caption has its own row over the tallest upper bar and its figure
+  const priceKey = both && span2 >= (S.view === 'compare' ? 42 : 70) ? S.priceBars : '';
+  const isSpeedBar = priceKey === 'speed';
+  const atPrice = !priceKey ? null : isSpeedBar ? r => S.priced && Number.isFinite(r.sub_tps) ? r.sub_tps : r.speed : reader(priceKey);
+  const showPrice = r => isSpeedBar ? show(r, S.priced && Number.isFinite(r.sub_tps) ? 'sub_tps' : 'speed') : show(r, priceKey);
+  const local2Key = priceKey && S.localBoth ? LOCAL_TWIN[priceKey] : '', atLocal2 = local2Key ? reader(local2Key) : null;
+  const prices = atPrice ? list.map(p => atPrice(p.r)) : [];
+  const local2s = atLocal2 ? list.map(p => p.r.localFit ? atLocal2(p.r) : NaN) : [];
+  const shown = [...prices, ...local2s].filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
+  const p92 = shown.length ? shown[Math.floor((shown.length - 1) * 0.92)] : 0;
+  const cap = !shown.length ? 0
+    : isSpeedBar ? (shown.length > 16 && shown[shown.length - 1] > p92 * 2.5 ? p92 : shown[shown.length - 1])
+    : shown[Math.floor((shown.length - 1) * 0.8)];
+  const priceOn = !!priceKey && cap > 0;
   const pins = new Set(S.pins);
   const total = priceOn ? base2 + span2 + 42 : boxH;
   const topAt = vert && !deck ? top0 + Math.max(0, dims.h - top0 - bottom0 - total) : top0;
@@ -1375,7 +1416,11 @@ function drawBars(x, y) {
   const cap2 = $('barcap');
   setHidden(cap2, !priceOn);
   if (priceOn) {
-    setText(cap2, `${priceKey === 'cost' ? 'API $/task' : COL.get(priceKey).l} · scale ends at ${show({ [priceKey]: cap }, priceKey)}, dearer bars fade`);
+    const locLegend = local2Key ? ` · solid: ${isSpeedBar ? 'API/Sub' : priceKey === 'cost' ? 'API' : 'Sub'} · blue: Local (${L.name})` : '';
+    const capNote = isSpeedBar
+      ? (cap < shown[shown.length - 1] ? ` · scale ends at ${int(cap)} tok/s` : '')
+      : ` · scale ends at ${show({ [priceKey]: cap }, priceKey)}, dearer bars fade`;
+    setText(cap2, `${isSpeedBar ? (S.priced ? 'Sub / API tok/s' : 'Output tok/s') : priceKey === 'cost' ? 'API $/task' : COL.get(priceKey).l}${locLegend}${capNote}`);
     setVar(cap2, '--ct', topAt + 4 + 'px');
   }
   const rowH = Math.round(Math.max(15, Math.min(20, (dims.h - top0 - bottom0 - 18) / n)));
@@ -1407,17 +1452,22 @@ function drawBars(x, y) {
   const items = list.map((p, i) => {
     const r = p.r, m = markOf(r), [fam, effort] = barName(r);
     const price = priceOn ? prices[i] : NaN, priced = Number.isFinite(price) && price >= 0;
+    const loc2 = priceOn && local2Key ? local2s[i] : NaN, local2 = Number.isFinite(loc2) && loc2 >= 0;
+    const mainLoc = mainLocalKey ? mainLocals[i] : NaN, hasLocalMain = Number.isFinite(mainLoc);
     return {
       i, slug: r.slug, model: r.model, fam, effort,
       p: along(p.y),
+      hasLocalMain, pLocal: hasLocalMain ? along(mainLoc) : 0, vLocalText: hasLocalMain ? show(r, mainLocalKey) : '',
       q: priced ? Math.min(1, price / cap) : 0,
       priced, clip: priced && price > cap,
+      local2, q2: local2 ? Math.min(1, loc2 / cap) : 0, clip2: local2 && loc2 > cap,
       front: S.frontier && front.has(r),
       pinned: pins.has(r.slug),
       hollow: m.hollow, shape: m.shape, color: m.pair,
       vText: show(r, y),
       sText: Number.isFinite(p.x) ? show(r, x) : '–',
-      v2Text: priced ? show(r, priceKey) : '',
+      v2Text: priced ? showPrice(r) : '',
+      v2LocalText: local2 ? show(r, local2Key) : '',
     };
   });
 
@@ -1459,6 +1509,7 @@ function renderGraphs() {
         return `<span class="chip" data-chip="${esc(model)}">${markIcon(models.get(model)[0], true)}${esc(name)}`
           + `<button class="b" data-act="family" data-id="${esc(model)}" aria-label="Stop comparing ${esc(name)}">×</button></span>`;
       }).join('') + '<button class="b add" popovertarget="compare">+ model</button>'
+        + `<button class="b" data-act="opencmp" aria-pressed="${S.view === 'compare'}" title="Open side-by-side comparison sheet (API/Sub speeds, Local speeds, costs &amp; benchmarks)">Side-by-side</button>`
         + '<button id="uncompare" class="b" data-act="uncompare" title="Stop comparing">clear all</button>'
       : [...new Set(all.map(r => r.creator))].map(c => {
         const on = labShown(c), does = S.labsOnly ? `${on ? 'Remove' : 'Add'} ${c}` : on ? `Show only ${c}` : `Show ${c} again`;
@@ -1646,10 +1697,10 @@ $('bfind').addEventListener('keydown', e => {
 });
 
 // strip and raised grid: the wheel moves them sideways, a column a notch; the strip also shows an arrow at an end that has more
-const sheetMode = () => S.view === 'table' ? 'table' : S.expanded ? 'grid' : 'strip';
+const sheetMode = () => S.view === 'table' ? 'table' : S.view === 'compare' ? 'compare' : S.expanded ? 'grid' : 'strip';
 // the fourth kind of chart: standing bars with the benchmarks raised under them, in as many rows as fit, so a click on one
 // swaps the bars at once. It is the raised grid with standing bars, so it has no state of its own.
-const decked = () => S.bars && S.vert && S.expanded && S.view !== 'table';
+const decked = () => S.bars && S.vert && S.expanded && S.view === 'graphs';
 const KINDS = ['dots', 'vert', 'deck'];
 const kindNow = () => !S.bars ? 'dots' : decked() ? 'deck' : 'vert';
 function setKind(id) {  // false if it is the kind already
@@ -2070,7 +2121,7 @@ function have(pool, x, y) {  // how many rows have both values, counted only up 
 }
 // The grid depends on all of S but what only the large chart, the table or the dock's size read. While that and
 // its place are as they were (stepping charts, labels, effort lines, zoom), only the highlight can have changed.
-const NOT_IN_GRID = new Set(['x', 'y', 'zoom', 'labels', 'bars', 'vert', 'cols', 'sort', 'dir', 'view', 'expanded']);
+const NOT_IN_GRID = new Set(['x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'localBoth', 'cols', 'sort', 'dir', 'view', 'expanded']);
 let gridKey = '';  // cleared when the window is resized
 let tileAt = new Map(), marked = [];  // `x y` -> the tiles showing that chart, and the ones now marked as the large chart's
 const tileKey = (x, y) => x + '\u0001' + y;
@@ -2297,7 +2348,7 @@ function buildTiles(mode, searching, pairing) {
   put($('sparse'), sparse.length ? `<small>Fewer than 3 models here:</small> ${sparse.map(({ x, c, n }) =>
     `<button class="b" data-act="chart" data-x="${esc(x)}" data-y="${esc(c.k)}" title="${esc(source(c))}">${esc(c.l)} <small>${n}</small></button>`).join('')}`
     : !pairing && !tiles.length ? 'No benchmark matches.' : '');
-  if (mode === 'table') return;
+  if (mode === 'table' || mode === 'compare') return;
   // a category can hold dozens of charts, so each is drawn as it comes near the screen
   watcher ??= new IntersectionObserver(entries => {
     for (const e of entries) if (e.isIntersecting) near.add(e.target); else near.delete(e.target);
@@ -2372,10 +2423,19 @@ function toggleFamily(model) {
 }
 const several = [...models].filter(([, list]) => list.length > 1);  // models with effort levels to compare
 const labs = [...Map.groupBy(several, ([, list]) => list[0].creator)];  // best lab first
+const topLocalPreset = () => {
+  const seen = new Set(), out = [];
+  for (const r of rows) {
+    if (r.open && r.localFit && !r.old && !seen.has(r.model)) { seen.add(r.model); out.push(r.model); if (out.length >= 5) break; }
+  }
+  return out;
+};
 const PRESETS = new Map([
   ['Best of each lab', labs.slice(0, 5).map(([, theirs]) => theirs[0][0])],
+  ['Top Local (fits rig)', []],
   ...labs.filter(([, theirs]) => theirs.length > 1).slice(0, 6).map(([lab, theirs]) => [lab, theirs.slice(0, 4).map(([model]) => model)]),
 ]);
+const presetModels = name => name === 'Top Local (fits rig)' ? topLocalPreset() : (PRESETS.get(name) || []);
 const TIER = { 'non-reasoning': 'off', reasoning: 'on', medium: 'med' };
 const tiersOf = list => [...list].sort((a, b) => (a.effort ?? +a.reasoning) - (b.effort ?? +b.reasoning))
   .map(r => TIER[r.tier] ?? r.tier).filter(Boolean).join(' · ');
@@ -2388,11 +2448,12 @@ function drawCompare() {
     && words.every(w => `${list[0].family} ${list[0].creator}`.toLowerCase().includes(w)))
     .map(([model, list]) => {
       const on = Object.hasOwn(S.compare, model);
-      return button('family', model, `<span>${markIcon(list[0])}${esc(list[0].family)}</span><small>${esc(tiersOf(list.filter(kept)))}</small><small>${esc(show(list[0], 'ii'))}</small>`,
-        pressed(on) + (full && !on ? ' disabled' : '') + ` title="${esc(list[0].creator)}"`);
+      const localTag = list[0].localFit ? `${show(list[0], 'local_tps')} tok/s` : tiersOf(list.filter(kept));
+      return button('family', model, `<span>${markIcon(list[0])}${esc(list[0].family)}</span><small>${esc(localTag)}</small><small>${esc(show(list[0], 'ii'))}</small>`,
+        pressed(on) + (full && !on ? ' disabled' : '') + ` title="${esc(list[0].creator)}${list[0].localFit ? ' · ' + list[0].localNote : ''}"`);
     }).join('') || '<small>No model matches.</small>';
   $('cnote').textContent = full ? `${SERIES.length} is the most whose colours stay apart.`
-    : 'Effort levels and best Intelligence. Shift-click any dot to add or remove its model.';
+    : 'Pick models to compare side-by-side (API/Sub & Local speeds + all benchmarks). Shift-click any dot or bar to toggle.';
 }
 $('mfind').addEventListener('input', drawCompare);
 $('mfind').addEventListener('keydown', e => { if (e.key === 'Enter') $('families').querySelector('button:enabled')?.click(); });
@@ -2435,7 +2496,7 @@ function openMenu(x, y, r, lab = r.creator) {
     labShown(lab) || comparing() ? item('hidelab', lab, `Hide all of ${esc(lab)}`) : item('showlab', lab, `Show ${esc(lab)} again`),
     !comparing() && item('only', lab, `Show only ${esc(lab)}`),
     r && item('pin', r.slug, S.pins.includes(r.slug) ? 'Unpin' : 'Pin'),
-    r && !r.only && item('family', r.model, compared ? 'Stop comparing it' : 'Compare its effort levels',
+    r && !r.only && item('family', r.model, compared ? 'Stop comparing it' : 'Compare this model',
       !compared && Object.keys(S.compare).length >= SERIES.length ? ' disabled' : ''),
     r && `<a class="b" role="menuitem" href="${pageOf(r)}" target="_blank" rel="noreferrer">Open on ${r.only ? 'Epoch AI' : 'Artificial Analysis'} ↗</a>`,
     !comparing() && (S.labs.length || S.labsOnly || S.hidden.length) && item('showall', '', 'Show all models'),
@@ -2495,14 +2556,22 @@ function pointAt(event) {  // only the large chart and the bars have dots to poi
 // Hovering shows a chart's two axes, then the figures that explain each one: what a time, a price or a
 // plan cost is made of. An extra benchmark comes with the cost and time measured on its own runs.
 const RELATED = Object.fromEntries(Object.entries({
-  time: 'speed sub_tps speed_max out_tokens ttfa ttft', speed: 'sub_tps speed_max p:openrouter-tps time ttfa ttft out_tokens',
-  speed_max: 'speed sub_tps p:openrouter-tps ttft time', ttft: 'speed speed_max ttfa time', ttfa: 'speed ttft time',
-  sub_tps: 'speed sub_ratio sub_turn speed_max sub_cost', sub_turn: 'sub_tps speed time sub_cost', sub_ratio: 'sub_tps speed sub_turn',
-  out_tokens: 'cost price_out time speed', cost: 'sub_cost out_tokens price_in price_out price_cache',
-  run_cost: 'cost out_tokens price_in price_out', price_in: 'price_out price_cache cost', price_out: 'price_in out_tokens price_cache cost',
+  time: 'speed sub_tps local_tps local_time speed_max out_tokens ttfa ttft',
+  speed: 'sub_tps local_tps speed_max p:openrouter-tps time ttfa ttft out_tokens',
+  speed_max: 'speed sub_tps local_tps p:openrouter-tps ttft time',
+  ttft: 'speed speed_max local_tps ttfa time', ttfa: 'speed ttft time',
+  sub_tps: 'speed local_tps sub_ratio sub_turn speed_max sub_cost',
+  sub_turn: 'sub_tps speed local_tps time sub_cost', sub_ratio: 'sub_tps speed local_tps sub_turn',
+  local_tps: 'speed sub_tps speed_max local_q local_cost local_price local_time',
+  local_cost: 'sub_cost cost local_tps local_price local_q local_time',
+  local_price: 'price_out local_tps local_cost local_q',
+  local_time: 'time local_tps speed out_tokens',
+  out_tokens: 'cost price_out time speed local_tps',
+  cost: 'sub_cost local_cost out_tokens price_in price_out price_cache',
+  run_cost: 'cost out_tokens price_in price_out', price_in: 'price_out price_cache cost', price_out: 'price_in local_price out_tokens price_cache cost',
   price_cache: 'cache_off price_in price_out', cache_off: 'price_cache price_in price_out',
   blend_721: 'price_in price_out price_cache', blend_031: 'price_in price_out',
-  sub_cost: 'cost sub_x sub_fee sub_tasks', sub_x: 'sub_cost cost sub_fee', sub_tasks: 'sub_fee sub_cost cost sub_x',
+  sub_cost: 'cost local_cost sub_x sub_fee sub_tasks', sub_x: 'sub_cost cost sub_fee', sub_tasks: 'sub_fee sub_cost cost sub_x',
   sub_fee: 'sub_tasks sub_x sub_cost', sub_run: 'run_cost sub_x sub_fee',
   eci: 'eci_ci eci_sw eci_math eci_cyber flops ii sub_cost', eci_sw: 'eci eci_math eci_cyber',
   eci_math: 'eci eci_sw eci_cyber', eci_cyber: 'eci eci_sw eci_math', flops: 'eci params released',
@@ -2540,6 +2609,8 @@ function tooltip(event) {
   UX.trace(host, drawing, hit?.r, { number, mark: markOf, tier: r => r.tier && `(${r.tier})` });
   if (!hit) return;
   const r = hit.r, keys = hoverKeys(drawing.x, drawing.y).filter(k => r[k] !== undefined);
+  if ((S.localBoth || S.priceBars === 'speed' || hit.localTwin) && r.local_tps !== undefined && !keys.includes('local_tps')) keys.push('local_tps');
+  if ((S.localBoth || S.priceBars === 'speed' || hit.localTwin) && r.speed !== undefined && !keys.includes('speed')) keys.push('speed');
   const notes = new Set(keys.map(k => caveat(r, k)).filter(note => note && !note.endsWith(API_RATES) && !note.startsWith('Local · ')));  // the plan/local block already says this
   const planned = keys.some(isPlan) || (r.localUsed && keys.some(isCostCol)), rows = planned ? keys.filter((k, i) => i < 2 || k !== 'sub_fee') : keys;  // the plan's block gives its fee
   // against the dot pinned last (or the one before it, when this is it), what going to this one takes, on the chart's two axes
@@ -2547,10 +2618,15 @@ function tooltip(event) {
   const [vx, vy] = [reader(drawing.x), reader(drawing.y)];
   const versus = base && [vx(base), vy(base), vx(r), vy(r)].every(Number.isFinite)
     ? `<div class="vs"><span>from ${esc(base.name)}</span><span>${esc(Chart.deltaText({ x: vx(base), y: vy(base) }, { x: vx(r), y: vy(r) }, COL.get(drawing.x), COL.get(drawing.y)))}</span></div>` : '';
+  const locVsApi = r.local_tps > 0 && r.speed > 0 && (S.localBoth || S.priceBars === 'speed' || hit.localTwin || drawing.x === 'speed' || drawing.y === 'speed')
+    ? `<div class="vs"><span>Local vs API speed</span><span>${(r.local_tps / r.speed).toFixed(2)}× (${show(r, 'local_tps')} vs ${show(r, 'speed')})</span></div>` : '';
+  const locBlock = (hit.localTwin || (S.localBoth && r.localFit && !r.localUsed)) && r.localNote
+    ? `<div class="plan"><span>Local</span><span>${esc(L.name)}</span></div><small class="sold">${esc(r.localNote.replace(/^Local · /, ''))}</small>` : '';
   const lines = rows.map((k, i) => `<div${i < 2 ? ' class="main"' : ''}><span>${esc(label(k))}</span><span>${esc(show(r, k))}</span></div>`);
-  tip.innerHTML = `<b>${markIcon(r)}${esc(r.name)}</b><small>${esc(r.creator)}${r.old ? ' · retired' : ''}</small>`
+  tip.innerHTML = `<b>${markIcon(r)}${esc(r.name)}${hit.localTwin ? ' · Local' : ''}</b><small>${esc(r.creator)}${r.old ? ' · retired' : ''}</small>`
     + (planned ? planBlock(r) : '')
-    + [...lines.slice(0, 2), versus, ...lines.slice(2)].join('')
+    + locBlock
+    + [...lines.slice(0, 2), versus, locVsApi, ...lines.slice(2)].join('')
     + [...notes].map(n => `<small>${esc(n)}</small>`).join('')
     + (r.costed && keys.some(k => !COL.get(k).epoch && k !== 'released') ? `<small>Cost and other AA figures: ${esc(r.costed)}</small>` : '')
     + (['plot', 'bars'].includes(host.id) && event.pointerType !== 'touch'
@@ -2822,6 +2898,236 @@ function drawLocal() {
   setAttr($('locsum'), 'title', `${localFitCount} of ${rows.filter(r => r.open).length} open models fit ${L.name}. A price per task needs the output tokens a task takes, `
     + `which Artificial Analysis gives for ${localPriced} of them; the rest get Local $/M and tok/s.`);
   setText($('loccal'), calibNote);
+  const customEntries = Object.entries(L.customTps || {}).filter(([, v]) => +v > 0);
+  put($('loccustom'), customEntries.length
+    ? '<small style="color:var(--dim)">Per-model measured speeds:</small>' + customEntries.map(([m, tps]) =>
+      `<div class="lc-row"><span>${esc(models.get(m)?.[0]?.family ?? m)} · <b>${int(tps)} tok/s</b></span><button class="b" data-act="clearcustomtps" data-id="${esc(m)}" aria-label="Clear custom speed">×</button></div>`).join('')
+    : '');
+}
+
+// ---- Head-to-head model comparison sheet (#cmpview) ----
+const cmpEffort = new Map();  // model -> chosen slug (defaults to best reasoning variant)
+let cmpShared = true, cmpCat = 'All', cmpFind = '', panelTabNext = 'models';
+const closeComparePop = () => { if ($('compare').matches(':popover-open')) $('compare').hidePopover(); };
+function cmpRowOf(model) {
+  const list = models.get(model);
+  if (!list?.length) return null;
+  const pick = cmpEffort.get(model);
+  return list.find(r => r.slug === pick) ?? list[0];
+}
+function renderCompareSheet() {
+  const activeEl = document.activeElement;
+  const focusKey = activeEl?.dataset?.cmptps ? { kind: 'tps', id: activeEl.dataset.cmptps, pos: activeEl.selectionStart }
+    : activeEl?.id === 'cmpfind' ? { kind: 'find', pos: activeEl.selectionStart } : null;
+  const chosen = Object.keys(S.compare).filter(m => models.has(m));
+  const picked = chosen.map(m => ({ model: m, list: models.get(m), r: cmpRowOf(m) })).filter(x => x.r);
+
+  // 1) Top strip: model chips with effort selector + quick chart actions
+  const chips = picked.map(({ model, list, r }) => {
+    const effSel = list.length > 1
+      ? `<select data-cmpeffort="${esc(model)}" aria-label="Effort variant for ${esc(r.family)}">${list.map(v =>
+        `<option value="${esc(v.slug)}"${v.slug === r.slug ? ' selected' : ''}>${esc(v.tier || v.name.replace(r.family, '').trim() || 'default')}</option>`).join('')}</select>` : '';
+    return `<span class="cmp-chip">${markIcon(r, true)}<span>${esc(r.family)}</span>${effSel}<button class="b" data-act="family" data-id="${esc(model)}" aria-label="Remove ${esc(r.family)}">×</button></span>`;
+  }).join('');
+  put($('cmphead'), (chips || '<small>No models selected yet</small>')
+    + '<button class="b boxed" popovertarget="compare">+ Add model</button>'
+    + (picked.length ? '<button class="b" data-act="uncompare" title="Clear compared models">Clear</button>' : '')
+    + '<span class="cmp-acts">'
+    + (picked.length ? '<button class="b boxed" data-act="cmpbars" title="Show vertical bars with API/Sub + Local tok/s above">Bars + Tok/s</button>'
+      + '<button class="b boxed" data-act="cmpdots" title="Show scatter plot vs Tokens/s with Local twins connected">Dots + Local</button>' : '')
+    + '<button class="b boxed" data-act="share" title="Copy shareable link">Copy link</button>'
+    + '<button class="b boxed" data-act="closecmp" title="Close comparison sheet (Esc)">Close ▾</button>'
+    + '</span>');
+
+  // 2) Local hardware quick bar
+  const precOpts = [
+    ['fit:Q8', 'Best fit · Q8'], ['fit:Q6', 'Best fit · Q6'], ['fit:Q5', 'Best fit · Q5'],
+    ['fit:Q4', 'Best fit · Q4'], ['fit:Q3', 'Best fit · Q3'], ['fit:Q2', 'Best fit · Q2'],
+    ['is:native', 'Native'], ['is:FP8', 'FP8'], ['is:NVFP4', 'NVFP4'], ['is:MXFP4', 'MXFP4'], ['is:Q4', 'Q4_K_M'],
+  ];
+  const hasPrec = precOpts.some(([v]) => v === L.prec);
+  put($('cmprig'), `<b>Local rig</b>`
+    + `<select data-loc="preset" aria-label="Local GPU preset">${GPU_PRESETS.map(([id, lbl]) => `<option value="${esc(id)}"${L.preset === id ? ' selected' : ''}>${esc(lbl)}</option>`).join('')}</select>`
+    + `<select data-loc="prec" aria-label="Local quantization">${[...precOpts, ...(hasPrec ? [] : [[L.prec, L.prec]])].map(([v, lbl]) => `<option value="${esc(v)}"${L.prec === v ? ' selected' : ''}>${esc(lbl)}</option>`).join('')}</select>`
+    + `<span class="rig-meta">${L.vram} GB VRAM${L.ram > 0 ? ` · ${L.ram} GB RAM` : ' · Unified'} · ${Math.round(L.watts)}W @ ${L.cents}¢/kWh${calibNote ? ` · ${esc(calibNote)}` : ''}</span>`
+    + `<span class="push"></span>`
+    + `<button class="b boxed" data-act="localboth" aria-pressed="${S.localBoth}" title="Overlay Local speeds &amp; costs alongside API/Sub on the chart above">+ Local on chart</button>`
+    + `<button class="b boxed" data-act="cmprigedit" title="Configure VRAM, bandwidth, speculative decoding, power &amp; calibration in Filters → Local">Tune rig…</button>`);
+
+  // 3) Body: empty picker OR full side-by-side comparison
+  if (!picked.length) {
+    const topLoc = topLocalPreset().map(m => models.get(m)?.[0]).filter(Boolean);
+    put($('cmpbody'), `<div class="cmp-empty"><h4>Compare models side-by-side (API/Sub &amp; Local)</h4>`
+      + `<small>Pick 2 or more models to compare output tokens/sec (API, Fastest API, Sub &amp; your Local hardware with per-model speed overrides), electricity vs API/Sub cost, and every shared benchmark.</small>`
+      + `<div style="display:flex;flex-wrap:wrap;gap:6px">`
+      + `<button class="b boxed" popovertarget="compare">+ Pick models…</button>`
+      + [...PRESETS.keys()].slice(0, 4).map(name => button('preset', name, esc(name), ' class="b boxed"')).join('')
+      + `</div>`
+      + (topLoc.length ? `<small style="margin-top:4px">Quick-add local open-weight models that fit ${esc(L.name)}:</small><div style="display:flex;flex-wrap:wrap;gap:4px">`
+        + topLoc.map(r => `<button class="b boxed" data-act="family" data-id="${esc(r.model)}">${markIcon(r)}${esc(r.family)} <small>${esc(show(r, 'local_tps'))} tok/s</small></button>`).join('')
+        + `</div>` : '')
+      + `</div>`);
+    return;
+  }
+
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches ? 1 : 0;
+  // Shared scale across ALL speed modes & ALL chosen models
+  let maxTps = 0;
+  for (const { r } of picked) {
+    for (const v of [r.speed, r.speed_max, r.sub_tps, r.local_tps]) if (Number.isFinite(v) && v > maxTps) maxTps = v;
+  }
+  const pct = v => maxTps > 0 && Number.isFinite(v) && v > 0 ? Math.max(1.5, Math.min(100, (v / maxTps) * 100)).toFixed(1) : '0';
+  const anySubTps = picked.some(({ r }) => r.sub_tps > 0);
+
+  // Card A: Output Speed (tok/s) — API / Sub vs Local
+  const speedHtml = `<div class="cmp-card"><div class="cmp-card-head"><h4>Output Speed (tokens/sec) — API / Sub vs Local</h4>`
+    + `<div class="cmp-legend"><span><i class="cmp-sw api"></i>API avg</span><span><i class="cmp-sw fast"></i>Fastest API</span>`
+    + (anySubTps ? `<span><i class="cmp-sw sub"></i>Sub effective</span>` : '')
+    + `<span><i class="cmp-sw loc"></i>Local (${esc(L.name)})</span></div></div><div class="spd-grid">`
+    + picked.map(({ model, r }) => {
+      const col = markOf(r).pair[dark];
+      const sizeBits = [r.open ? 'Open' : 'Proprietary', r.params > 0 ? FMT.b(r.params) + (r.active > 0 && r.active < r.params ? ` (A${FMT.b(r.active)})` : '') : ''].filter(Boolean).join(' · ');
+      const customVal = L.customTps?.[model] > 0 ? L.customTps[model] : '';
+      const estNoCustom = (() => {
+        if (!customVal) return r.local_tps;
+        const saved = L.customTps[model]; delete L.customTps[model];
+        const e = estimateLocal(r); L.customTps[model] = saved;
+        return e?.tps;
+      })();
+      const ratio = r.local_tps > 0 && r.speed > 0 ? r.local_tps / r.speed : 0;
+      const ratioBadge = ratio ? `<span class="ratio${ratio < 1 ? ' slow' : ''}" title="Local speed divided by API avg speed">${ratio >= 10 ? ratio.toFixed(1) : ratio.toFixed(2)}× vs API</span>` : '';
+      const fitDesc = r.localFit ? `${r.local_q}${r.localGb > 0 ? ` · ${r.localGb.toFixed(1)} GB` : ''}${r.localRamFrac > 0 ? ` · ${Math.round(r.localRamFrac * 100)}% RAM` : ''}`
+        : r.open ? 'Does not fit rig' : 'Proprietary (API only)';
+      const apiRow = `<div class="spd-row"><span class="spd-lbl">API avg</span><div class="spd-track"><div class="spd-fill api" style="--mc:${col};width:${pct(r.speed)}%"></div></div>`
+        + `<div class="spd-val"><strong>${r.speed > 0 ? esc(show(r, 'speed')) + ' tok/s' : '–'}</strong><small>${esc(r.speedNote || 'AA / OR')}</small></div></div>`;
+      const fastRow = r.speed_max > 0 && (!r.speed || r.speed_max > r.speed * 1.03)
+        ? `<div class="spd-row"><span class="spd-lbl">Fastest API</span><div class="spd-track"><div class="spd-fill fast" style="--mc:${col};width:${pct(r.speed_max)}%"></div></div>`
+        + `<div class="spd-val"><strong>${esc(show(r, 'speed_max'))} tok/s</strong><small>${esc(r.fastHost || 'Fastest host')}</small></div></div>` : '';
+      const subRow = r.sub_tps > 0
+        ? `<div class="spd-row"><span class="spd-lbl">Sub effective</span><div class="spd-track"><div class="spd-fill sub" style="width:${pct(r.sub_tps)}%"></div></div>`
+        + `<div class="spd-val"><strong>${esc(show(r, 'sub_tps'))} tok/s</strong><small>${esc(r.subSpeedNote?.split(':')[0] || 'Sub plan')}</small></div></div>`
+        : anySubTps ? `<div class="spd-row"><span class="spd-lbl">Sub effective</span><div class="spd-track"></div><div class="spd-val"><small>No sub telemetry (API speed)</small></div></div>` : '';
+      const locRow = `<div class="spd-row"><span class="spd-lbl" style="color:var(--accent);font-weight:600">Local</span>`
+        + `<div class="spd-track">${r.local_tps > 0 ? `<div class="spd-fill loc" style="width:${pct(r.local_tps)}%"></div>` : ''}</div>`
+        + `<div class="spd-val"><strong style="color:${r.local_tps > 0 ? 'var(--accent)' : 'var(--dim)'}">${r.local_tps > 0 ? esc(show(r, 'local_tps')) + ' tok/s' : '–'}</strong>${ratioBadge}`
+        + (r.open || customVal ? `<span class="spd-edit"><input type="number" step="1" min="0" data-cmptps="${esc(model)}" class="${customVal ? 'has-val' : ''}" value="${esc(customVal)}" placeholder="${estNoCustom > 0 ? '~' + Math.round(estNoCustom) : 'my tok/s'}" title="Enter your actual measured local tok/s for ${esc(r.family)} (unclamped)">${customVal ? `<button class="b" data-act="clearcustomtps" data-id="${esc(model)}" title="Revert to rig estimate">↺</button>` : ''}</span>` : '')
+        + `</div></div>`;
+      return `<div class="spd-model"><div class="spd-mhead">${markIcon(r)}<span>${esc(r.name)}</span><small>${esc(r.creator)}${sizeBits ? ' · ' + esc(sizeBits) : ''} · ${esc(fitDesc)}</small></div>`
+        + apiRow + fastRow + subRow + locRow + `</div>`;
+    }).join('') + `</div></div>`;
+
+  // Card B: Cost, Latency & Hardware Specs
+  const specRows = [
+    ['API speed (tok/s)', r => r.speed, r => show(r, 'speed'), false],
+    ['Fastest API (tok/s)', r => r.speed_max, r => r.speed_max > 0 ? `${show(r, 'speed_max')}${r.fastHost ? ` · ${r.fastHost}` : ''}` : '–', false],
+    ['Sub effective (tok/s)', r => r.sub_tps, r => r.sub_tps > 0 ? show(r, 'sub_tps') : '–', false],
+    ['Local speed (tok/s)', r => r.local_tps, r => r.local_tps > 0 ? `${show(r, 'local_tps')}${r.localMeasured ? ' (measured)' : ''}` : '–', false],
+    ['Local ÷ API speed', r => (r.local_tps > 0 && r.speed > 0 ? r.local_tps / r.speed : undefined), r => (r.local_tps > 0 && r.speed > 0 ? `${(r.local_tps / r.speed).toFixed(2)}×` : '–'), false],
+    ['Sub $/task', r => r.sub_cost, r => r.sub_cost !== undefined ? `${show(r, 'sub_cost')}${r.plan ? ` · ${r.plan}` : ' · API'}` : '–', true],
+    ['API $/task', r => r._api?.cost ?? r.cost, r => (r._api?.cost ?? r.cost) !== undefined ? FMT.$(r._api?.cost ?? r.cost) : '–', true],
+    ['API $/M (in / out)', r => r._api?.price_out ?? r.price_out, r => (r.price_in !== undefined || (r._api?.price_out ?? r.price_out) !== undefined) ? `${r.price_in !== undefined ? FMT.$(r.price_in) : '–'} / ${(r._api?.price_out ?? r.price_out) !== undefined ? FMT.$(r._api?.price_out ?? r.price_out) : '–'}` : '–', true],
+    ['Local $/M (electricity)', r => r.local_price, r => r.local_price !== undefined ? `${show(r, 'local_price')}${(r._api?.price_out > 0 && r.local_price > 0) ? ` (${Math.round(r._api.price_out / r.local_price)}× less)` : ''}` : '–', true],
+    ['Local $/task (electricity)', r => r.local_cost, r => r.local_cost !== undefined ? show(r, 'local_cost') : '–', true],
+    ['First token (TTFT)', r => r.ttft, r => show(r, 'ttft'), true],
+    ['Weights & params', () => undefined, r => `${r.open ? 'Open' : 'Proprietary'}${r.params > 0 ? ` · ${FMT.b(r.params)}` : ''}${r.active > 0 && r.active < r.params ? ` (A${FMT.b(r.active)})` : ''}`, false],
+    ['Context window', r => r.ctx, r => show(r, 'ctx'), false],
+    ['Local fit on rig', () => undefined, r => r.localFit ? `${r.local_q}${r.localGb > 0 ? ` · ${r.localGb.toFixed(1)} GB` : ''}${r.localRamFrac > 0 ? ` · ${Math.round(r.localRamFrac * 100)}% RAM` : ''}` : r.open ? 'Too large' : 'API only', false],
+    ['Released', () => undefined, r => r.released || '–', false],
+  ];
+  const specHtml = `<div class="cmp-card"><div class="cmp-card-head"><h4>Cost, Speed &amp; Hardware Specs</h4></div><div class="cmp-tbl-wrap"><table class="cmp-tbl"><thead><tr><th>Metric</th>`
+    + picked.map(({ r }) => `<th>${markIcon(r)}${esc(r.family)}</th>`).join('')
+    + `</tr></thead><tbody>`
+    + specRows.map(([lbl, numFn, txtFn, low]) => {
+      const nums = picked.map(({ r }) => numFn(r));
+      const valid = nums.filter(Number.isFinite);
+      const best = valid.length >= 2 ? (low ? Math.min(...valid) : Math.max(...valid)) : null;
+      return `<tr><td>${esc(lbl)}</td>` + picked.map(({ r }, i) => {
+        const win = best !== null && Number.isFinite(nums[i]) && Math.abs(nums[i] - best) < 1e-9 && valid.some(v => Math.abs(v - best) >= 1e-9);
+        return `<td${win ? ' class="win"' : ''}>${esc(txtFn(r))}</td>`;
+      }).join('') + `</tr>`;
+    }).join('') + `</tbody></table></div></div>`;
+
+  // Card C: Benchmarks Head-to-Head Matrix
+  const benchCols = scores.filter(c => !c.sub);
+  const scoredBenches = benchCols.map(c => {
+    const vals = picked.map(({ r }) => r[c.k]);
+    const have = vals.filter(Number.isFinite).length;
+    return { c, vals, have };
+  }).filter(b => b.have > 0);
+  const sharedBenches = scoredBenches.filter(b => b.have === picked.length);
+  // Win counts across shared benchmarks (when >= 2 models)
+  const wins = picked.map(() => 0);
+  let ties = 0;
+  if (picked.length >= 2) {
+    for (const b of sharedBenches) {
+      const best = b.c.low ? Math.min(...b.vals) : Math.max(...b.vals);
+      const winners = b.vals.map((v, i) => Math.abs(v - best) < 1e-9 ? i : -1).filter(i => i >= 0);
+      if (winners.length === 1) wins[winners[0]]++; else ties++;
+    }
+  }
+  const useShared = cmpShared && picked.length >= 2;
+  const poolB = useShared ? sharedBenches : scoredBenches;
+  const catsPresent = ['All', ...tabs.filter(t => poolB.some(b => b.c.tab === t))];
+  if (!catsPresent.includes(cmpCat)) cmpCat = 'All';
+  const words = wordsOf(cmpFind);
+  const shownB = poolB.filter(b => (cmpCat === 'All' || b.c.tab === cmpCat)
+    && (!words.length || words.every(w => `${b.c.l} ${b.c.tab} ${source(b.c)}`.toLowerCase().includes(w))));
+  // Put top/featured benchmarks first
+  const topSet = new Set(MEASURES);
+  shownB.sort((a, b) => (topSet.has(b.c.k) - topSet.has(a.c.k)) || (b.have - a.have) || a.c.l.localeCompare(b.c.l));
+
+  const winSummary = picked.length >= 2
+    ? `<div class="cmp-wins">${picked.map(({ r }, i) => `<span>${markIcon(r)}<strong>${esc(r.family)}</strong> leads <strong>${wins[i]}</strong></span>`).join(' · ')}${ties ? ` · <span>${ties} tie${ties === 1 ? '' : 's'}</span>` : ''} <small>(${sharedBenches.length} shared)</small></div>`
+    : `<small>${scoredBenches.length} benchmarks scored</small>`;
+
+  const benchHtml = `<div class="cmp-card"><div class="cmp-card-head"><h4>Benchmarks Head-to-Head</h4>${winSummary}</div>`
+    + `<div class="cmp-filters">`
+    + (picked.length >= 2 ? `<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" data-act="cmpshared"${useShared ? ' checked' : ''}> Shared only (${sharedBenches.length})</label>` : '')
+    + `<input id="cmpfind" type="search" value="${esc(cmpFind)}" placeholder="Filter benchmarks…" aria-label="Filter benchmarks">`
+    + `<div class="cmp-cats">${catsPresent.map(t => `<button class="b" data-act="cmpcat" data-id="${esc(t)}" aria-pressed="${cmpCat === t}">${esc(t)}</button>`).join('')}</div>`
+    + `</div>`
+    + (shownB.length
+      ? `<div class="cmp-tbl-wrap"><table class="cmp-tbl"><thead><tr><th>Benchmark <small>(click to chart)</small></th>`
+        + picked.map(({ r }) => `<th>${markIcon(r)}${esc(r.family)}</th>`).join('')
+        + (picked.length === 2 ? '<th>Δ (1st − 2nd)</th>' : '')
+        + `</tr></thead><tbody>`
+        + shownB.map(({ c, vals }) => {
+          const valid = vals.filter(Number.isFinite);
+          const best = valid.length >= 2 ? (c.low ? Math.min(...valid) : Math.max(...valid)) : null;
+          const hi = valid.length ? Math.max(...valid, c.f === '%' ? 1 : 0) : 1;
+          const lo = valid.length ? Math.min(0, ...valid) : 0;
+          const span = hi - lo || 1;
+          const cells = picked.map(({ r }, i) => {
+            const v = vals[i];
+            if (!Number.isFinite(v)) return '<td><small>–</small></td>';
+            const win = best !== null && Math.abs(v - best) < 1e-9 && valid.some(x => Math.abs(x - best) >= 1e-9);
+            const barP = Math.max(2, Math.min(100, ((v - lo) / span) * 100)).toFixed(0);
+            const col = markOf(r).pair[dark];
+            return `<td${win ? ' class="win"' : ''}>${esc(show(r, c.k))}<span class="cmp-mbar"><span style="width:${barP}%;--mc:${col}"></span></span></td>`;
+          }).join('');
+          let deltaCell = '';
+          if (picked.length === 2) {
+            if (Number.isFinite(vals[0]) && Number.isFinite(vals[1])) {
+              const d = vals[0] - vals[1], good = c.low ? d < 0 : d > 0;
+              const txt = Math.abs(d) < 1e-9 ? '0'
+                : (d > 0 ? '+' : '−') + (c.f === '%' ? (Math.abs(d) * 100).toFixed(1) + ' pts' : FMT[c.f](Math.abs(d)));
+              deltaCell = `<td class="delta${Math.abs(d) < 1e-9 ? '' : good ? ' pos' : ' neg'}">${esc(txt)}</td>`;
+            } else deltaCell = '<td class="delta">–</td>';
+          }
+          return `<tr><td><button class="bname" data-act="cmpbench" data-id="${esc(c.k)}" title="Chart ${esc(c.l)} above">${esc(c.l)}</button></td>${cells}${deltaCell}</tr>`;
+        }).join('') + `</tbody></table></div>`
+      : `<small>${useShared ? 'No shared benchmarks match. Uncheck "Shared only" to view all benchmarks.' : 'No benchmark matches.'}</small>`)
+    + `</div>`;
+
+  put($('cmpbody'), `<div class="cmp-top">${speedHtml}${specHtml}</div>${benchHtml}`);
+
+  if (focusKey) {
+    const el = focusKey.kind === 'tps' ? $('cmpbody').querySelector(`input[data-cmptps="${CSS.escape(focusKey.id)}"]`) : $('cmpfind');
+    if (el) {
+      el.focus();
+      try { if (focusKey.pos != null) el.setSelectionRange(focusKey.pos, focusKey.pos); } catch {}
+    }
+  }
 }
 function drawViews(note = '') {
   const names = Object.keys(store.get('aa-views') ?? {});
@@ -2923,21 +3229,26 @@ function place(el, at) {  // popovers open under the button that asked for them
   const top = Math.max(8, Math.min(at.bottom + 4, innerHeight - el.offsetHeight - 8));
   Object.assign(el.style, { left: Math.max(8, Math.min(at.left, innerWidth - el.offsetWidth - 8)) + 'px', top: top + 'px', maxHeight: `calc(100dvh - ${top + 8}px)` });
 }
-for (const [id, opener] of [['panel', 'filters'], ['views', 'viewmenu'], ['compare', 'viewmenu'], ['help', 'viewmenu'], ['viewpop', 'viewmenu']]) $(id).addEventListener('toggle', e => {
+for (const [id, opener] of [['panel', 'filters'], ['views', 'viewmenu'], ['compare', 'topcompare'], ['help', 'viewmenu'], ['viewpop', 'viewmenu']]) $(id).addEventListener('toggle', e => {
   if (e.newState !== 'open') return closePicker();
   if (id === 'views') drawViews();
-  if (id === 'panel') { showTab('models'); $('modelfind').value = ''; drawPanel(); }
+  if (id === 'panel') { showTab(panelTabNext); panelTabNext = 'models'; $('modelfind').value = ''; drawPanel(); }
   if (id === 'compare') { $('viewmenu').classList.remove('fresh'); store.set('aa-met-compare', true); }
   if (id === 'compare') { $('mfind').value = ''; drawCompare(); }
   place($(id), $(opener).getBoundingClientRect());
   const search = { compare: 'mfind', panel: 'modelfind' }[id];
   if (search && $(search).offsetParent && matchMedia('(hover: hover)').matches) $(search).focus();
 });
+for (const id of ['localbtn', 'barlocalbtn']) $(id)?.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  panelTabNext = 'local';
+  $('panel').showPopover();
+});
 
 // ---- actions ----
 const flip = (list, item) => list.includes(item) ? list.filter(v => v !== item) : [...list, item];
 // The usual horizontal metrics come first in its list, after the charted benchmark's own cost and time.
-const QUICK_X = [...extra.plans.length ? ['sub_cost'] : [], 'cost', 'time', 'out_tokens', 'speed', 'sub_tps', 'speed_max', 'released', ...ecis.length ? ['eci'] : []];
+const QUICK_X = [...extra.plans.length ? ['sub_cost'] : [], 'cost', 'local_cost', 'time', 'out_tokens', 'speed', 'sub_tps', 'local_tps', 'speed_max', 'released', ...ecis.length ? ['eci'] : []];
 // the horizontal metric picked on the large chart is also what the grid charts against (`bx`): a tile's chart, the wheel's flip and a click on a tile all use it,
 // and they put the old one back. A benchmark's own run cost or time (`ownRun`) is per chart, so it is not.
 const axisAction = a => el => pickMetric(el, k => { S[a] = k; if (a === 'x' && !ownRun.test(k)) { S.bx = k; S.own = false; } S.zoom = null; },
@@ -3132,7 +3443,22 @@ const closeView = () => { if ($('viewpop').matches(':popover-open')) $('viewpop'
 const ACTIONS = {  // returning false means nothing changed yet
   view: () => { Object.assign(S, { view: S.view === 'table' ? 'graphs' : 'table', expanded: false }); },
   pricebars: el => { S.priceBars = S.priceBars === el.dataset.id ? '' : el.dataset.id; },
-  expand: () => { Object.assign(S, S.view === 'table' ? { view: 'graphs', expanded: false } : { expanded: !S.expanded }); },
+  localboth: () => { S.localBoth = !S.localBoth; },
+  opencmp: () => { closeComparePop(); Object.assign(S, { view: S.view === 'compare' ? 'graphs' : 'compare', expanded: false }); },
+  cmplocal: () => {
+    closeComparePop();
+    Object.assign(S, { view: 'compare', expanded: false, localBoth: true, x: 'speed', bx: 'speed' });
+    if (S.bars && S.vert) S.priceBars = 'speed';
+  },
+  closecmp: () => { Object.assign(S, { view: 'graphs', expanded: false }); },
+  cmpbars: () => { Object.assign(S, { bars: true, vert: true, expanded: false, priceBars: 'speed', localBoth: true, x: 'speed', bx: 'speed' }); },
+  cmpdots: () => { Object.assign(S, { bars: false, vert: false, expanded: false, localBoth: true, x: 'speed', bx: 'speed', zoom: null }); },
+  cmpbench: el => { S.y = el.dataset.id; S.zoom = null; },
+  cmpcat: el => { cmpCat = el.dataset.id; renderCompareSheet(); return false; },
+  cmpshared: () => { cmpShared = !cmpShared; renderCompareSheet(); return false; },
+  cmprigedit: () => { panelTabNext = 'local'; $('panel').showPopover(); return false; },
+  clearcustomtps: el => { delete L.customTps[el.dataset.id]; saveLocal(); applyPlans(); },
+  expand: () => { Object.assign(S, S.view !== 'graphs' ? { view: 'graphs', expanded: false } : { expanded: !S.expanded }); },
   page: el => (shelfScroll.go(shelfScroll.snap($('shelf').scrollLeft + el.dataset.id * $('shelf').clientWidth * 0.8)), false),
   x: el => (axisAction('x')(el), false),
   y: el => (axisAction('y')(el), false),
@@ -3158,8 +3484,8 @@ const ACTIONS = {  // returning false means nothing changed yet
   apilegend: () => { Object.assign(S, { priced: !S.priced && !S.apiOnly, apiOnly: false }); },  // the API rate note: API prices off (Sub only), and from there, back to both
   unzoom: () => { S.zoom = null; },
   family: el => toggleFamily(el.dataset.id),
-  preset: el => { toEfforts(); S.compare = Object.fromEntries(PRESETS.get(el.dataset.id).slice(0, SERIES.length).map((model, slot) => [model, slot])); S.zoom = null; },
-  uncompare: () => { S.compare = {}; S.zoom = null; },
+  preset: el => { toEfforts(); S.compare = Object.fromEntries(presetModels(el.dataset.id).slice(0, SERIES.length).map((model, slot) => [model, slot])); S.zoom = null; },
+  uncompare: () => { S.compare = {}; S.zoom = null; if (S.view === 'compare') S.view = 'graphs'; },
   tab: el => {  // a category is a place along the one row of benchmarks: the row moves there and the grid keeps its size
     Object.assign(S, { view: 'graphs', tab: el.dataset.id, find: '', fam: '' });
     scrollTab = el.dataset.id;
@@ -3235,7 +3561,7 @@ const ACTIONS = {  // returning false means nothing changed yet
       .then(() => UX.toast('Prompt copied: paste it into your LLM, answer its questions, then paste its reply here'), () => UX.toast('Could not access clipboard'));
     return false;
   },
-  locreset: () => { L = { ...LOCAL_DEFAULT, on: L.on, fitOnly: L.fitOnly }; saveLocal(); applyPlans(); },  // the rig, not whether it is used
+  locreset: () => { L = { ...LOCAL_DEFAULT, customTps: {}, on: L.on, fitOnly: L.fitOnly }; saveLocal(); applyPlans(); },  // the rig, not whether it is used
   lochint: el => { for (const p of document.querySelectorAll('.lochelp')) setHidden(p, p.dataset.hint !== el.dataset.id || !p.hidden); return false; },
   copycode: el => (Promise.resolve().then(() => navigator.clipboard.writeText(el.textContent)).then(() => UX.toast('Copied'), () => UX.toast('Could not access clipboard')), false),
 };
@@ -3294,6 +3620,17 @@ document.addEventListener('input', ({ target: t }) => {
   if (t.id === 'blurrange') return setBlur(+t.value, true);
   if (t.id === 'speedrange') return setSpeed(10 ** +t.value, true);
   if (t.id === 'modelfind') return drawModels();
+  if (t.id === 'cmpfind') { cmpFind = t.value; return renderCompareSheet(); }
+  if (d.cmpeffort !== undefined) { cmpEffort.set(d.cmpeffort, t.value); return renderCompareSheet(); }
+  if (d.cmptps !== undefined) {
+    const raw = t.value.trim(), v = +raw;
+    if (!raw || !(v > 0)) delete L.customTps[d.cmptps];
+    else L.customTps[d.cmptps] = v;
+    saveLocal();
+    applyPlans();
+    drawLocal();
+    return render(false);
+  }
   if (d.showLab !== undefined || d.showModel !== undefined) {
     const lab = d.showLab !== undefined;
     if (lab) setLab(d.showLab, t.checked); else setModel(d.showModel, t.checked);
@@ -3368,7 +3705,7 @@ document.addEventListener('keydown', e => {
 // Whatever has just changed flashes, so the eye finds it; the first drawing is quiet. What it adds to the page
 // (a flash, the strip following the chart) is done at the start of the next frame, with the rest of what the frame draws.
 let before = null, beforeText = '';
-const WATCHED = ['compare', 'labs', 'labsOnly', 'hidden', 'trim', 'x', 'y', 'xscale', 'yscale', 'tier', 'priced', 'apiOnly', 'bars', 'vert', 'priceBars', 'pins', 'tab', 'tx', 'ty', 'cols', 'sort', 'dir'];
+const WATCHED = ['compare', 'labs', 'labsOnly', 'hidden', 'trim', 'x', 'y', 'xscale', 'yscale', 'tier', 'priced', 'apiOnly', 'localBoth', 'bars', 'vert', 'priceBars', 'pins', 'tab', 'tx', 'ty', 'cols', 'sort', 'dir'];
 let afterwards = new Set(), afterFrame = 0;  // a function asked for twice in a frame is run once
 const later = run => { afterwards.add(run); afterFrame ||= requestAnimationFrame(() => { const todo = afterwards; afterwards = new Set(); afterFrame = 0; todo.forEach(f => f()); }); };
 function announce(count) {
@@ -3388,6 +3725,7 @@ function announce(count) {
     picked(now) !== picked(was) && '#hidenote', now.trim && !was.trim && '#trimnote',
     now.x !== was.x && '#xbtn', now.y !== was.y && '#ybtn', count !== was.count && '#count',
     now.xscale !== was.xscale && '#scalex', now.yscale !== was.yscale && '#scaley', now.tier !== was.tier && '#tierbtn', (now.apiOnly !== was.apiOnly || now.priced !== was.priced) && '#apiseg', (now.bars !== was.bars || now.vert !== was.vert) && '#kind',
+    now.localBoth !== was.localBoth && '#localbtn', now.localBoth !== was.localBoth && '#barlocalbtn',
     now.pins.length > was.pins.length && '#pinchip', now.tab !== was.tab && at('#tabs', 'id', now.tab),
     ...joined.map(model => at('#legend', 'chip', model)),
     ...['x', 'y'].flatMap(a => added('t' + a).map(k => at('#subbar', 'chip', `${a} ${k}`))),
@@ -3421,13 +3759,18 @@ const measure = (name, start, detail) => performance.measure(name, { start, deta
 // the toggles, the chart type and the cost choice show the state; only a change to it, or to the buttons themselves, rewrites them
 let menuKey = '';
 function syncMenu(chosen) {
-  const key = read(['labels', 'trim', 'frontier', 'lines', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + written.get($('subbar'));
+  const key = read(['labels', 'trim', 'frontier', 'lines', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'localBoth', 'view', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + L.name + written.get($('subbar'));
   if (key === menuKey) return;
   menuKey = key;
   // the plan price button: what every lab is priced on, and what the next click gives
   setText($('tierbtn'), S.tier ? '$' + S.tier : '$ top');
   setAttr($('tierbtn'), 'aria-pressed', S.tier > 0);
   setTitle($('tierbtn'), `Subscription plan on every lab: ${S.tier ? `the plan nearest $${S.tier} a month` : 'its own top plan, up to $200 a month'}. Click for ${nextTier() ? `$${nextTier()}` : 'each lab\'s top plan'} (Filters, under Sub plans, has the rest)`);
+  setAttr($('localbtn'), 'aria-pressed', S.localBoth);
+  setText($('localbtn'), S.localBoth ? 'Local ON' : '+ Local');
+  setTitle($('localbtn'), `Local rig: ${L.name}. Click to ${S.localBoth ? 'hide' : 'overlay'} Local speeds & costs alongside API/Sub on charts and vertical bars · right-click to tune your rig`);
+  setAttr($('topcompare'), 'aria-pressed', chosen > 0 || S.view === 'compare');
+  setText($('topcompare'), chosen ? `Compare ${chosen}` : 'Compare');
   for (const el of $('apiseg').children) setAttr(el, 'aria-pressed', el.dataset.id === basisOf());
   for (const el of document.querySelectorAll('[data-act="toggle"]')) {
     setAttr(el, 'aria-pressed', S[el.dataset.id]);
@@ -3440,14 +3783,18 @@ function syncMenu(chosen) {
       : el.disabled ? 'Not used while comparing: every effort level shows, joined' : el.dataset.tip);
   }
   for (const el of $('kind').children) setAttr(el, 'aria-pressed', el.dataset.id === kindNow());
-  setHidden($('pricebars'), !(S.bars && S.vert && !S.expanded && S.view !== 'table'));  // only standing bars with room over them have a second set
+  const showPriceBars = S.bars && S.vert && !S.expanded && S.view !== 'table';
+  setHidden($('pricebars'), !showPriceBars);  // only standing bars with room over them have a second set
+  setHidden($('barlocalbtn'), !(S.bars && S.vert && S.view !== 'table'));
+  setAttr($('barlocalbtn'), 'aria-pressed', S.localBoth);
+  setText($('barlocalbtn'), S.localBoth ? 'Local ON' : '+ Local');
   for (const el of $('pricebars').children) setAttr(el, 'aria-pressed', el.dataset.id === S.priceBars);
   for (const el of document.querySelectorAll('#costrow [data-act="cost"]')) setAttr(el, 'aria-pressed', el.dataset.id === S.bx);
   syncLiveUi();
 }
 let studioRecorder = null, studioLoading = null;
 function render(step = false, fromLive = false) {
-  const started = performance.now(), mode = sheetMode(), graphs = mode !== 'table';
+  const started = performance.now(), mode = sheetMode(), isTable = mode === 'table', isCmp = mode === 'compare', graphs = !isTable && !isCmp;
   if (!dims.w) takeDims();
   setData($('app'), 'sheet', mode);
   $('app').toggleAttribute('data-deck', decked());
@@ -3458,7 +3805,7 @@ function render(step = false, fromLive = false) {
     + Object.values(S.ranges).filter(pair => pair.some(Boolean)).length;
   setText($('filters'), active ? `Filters ${active}` : 'Filters');
   put($('pinchip'), S.pins.length ? `<button class="b" data-act="pinnedOnly" aria-pressed="${S.pinnedOnly}" title="Show only pinned models">Pinned ${S.pins.length}</button><button class="b" data-act="unpin" aria-label="Unpin all">×</button>` : '');
-  setAttr($('viewbtn'), 'aria-pressed', !graphs);
+  setAttr($('viewbtn'), 'aria-pressed', isTable);
   setText($('expandbtn'), mode === 'strip' ? 'All charts ▴' : 'Close ▾');
   const chosen = Object.keys(S.compare).length;
   setText($('comparetext'), chosen ? `Compare ${chosen}` : 'Compare');
@@ -3476,7 +3823,9 @@ function render(step = false, fromLive = false) {
   markPeek(null);
   onStage = waiting = `${S.x} ${S.y}`;
   const touched = renderGraphs();  // the large chart is always on screen, whatever the dock holds
-  if (graphs) { if ($('body').firstChild) $('body').replaceChildren(); } else renderTable([...list]);
+  if (isTable) renderTable([...list]);
+  else if ($('body').firstChild) $('body').replaceChildren();
+  if (isCmp) renderCompareSheet();
   if (touched === 'tiles' || !graphs) later(drawArrows);
   if (touched || !graphs) later(fadeAll);
   save(step);
