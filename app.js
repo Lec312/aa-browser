@@ -302,7 +302,8 @@ const DEFAULT = {
   x: 'sub_cost', y: 'ii', xscale: 'lin', yscale: 'lin', zoom: null, frontier: true, labels: true, lines: true, trim: true,  // scale: lin, log or toe
   bars: false,  // the large chart as bars, sorted by the vertical metric, instead of dots
   vert: false,  // the bars stand up, left to right, instead of lying in a list (only with bars)
-  priceBars: 'x',  // standing bars, not raised: a second set over them in the same column: 'x' follows the horizontal metric, or a fixed 'sub_cost', 'cost' or 'speed'; '' for none
+  priceBars: 'x',  // standing bars: a second set over them in the same column: 'x' follows the horizontal metric, or a fixed 'sub_cost', 'cost' or 'speed'; '' for none
+  bars3: 'time',  // and a third set over that (one that is not already shown): 'time', 'cost', 'sub_cost' or 'speed'; '' for none
   tx: ['sub_cost', 'cost', 'time', 'speed', 'price_in', 'price_out', 'out_tokens', 'ctx', 'openness', 'params'], ty: ['ii'],
   cols: ['ii', 'eci', 'sub_cost', 'cost', 'sub_x', 'plan', 'time', 'speed', 'price_in', 'price_out', 'ctx', 'hle_d', 'tb41', 'gdpval'],
   sort: 'ii', dir: -1,
@@ -349,6 +350,7 @@ function clean(saved) {  // links and storage are untrusted: keep only values sh
     models.has(model) && Number.isInteger(slot) && slot >= 0 && slot < SERIES.length && !taken.has(slot) && !!taken.add(slot)));
   if (!['graphs', 'table', 'compare'].includes(s.view)) s.view = DEFAULT.view;
   if (!['', 'x', 'sub_cost', 'cost', 'speed'].includes(s.priceBars)) s.priceBars = DEFAULT.priceBars;
+  if (!['', 'time', 'cost', 'sub_cost', 'speed'].includes(s.bars3)) s.bars3 = DEFAULT.bars3;
   if (s.bars) s.vert = true;  // links and saved views from when bars could also lie in a list: they stand up now
   s.tab = MOVED[s.tab] ?? s.tab;  // a link or saved view made under an older name for the category
   if (![...SPECIAL, 'pairs', ...tabs].includes(s.tab)) s.tab = DEFAULT.tab;
@@ -1082,17 +1084,6 @@ const read = keys => JSON.stringify(keys.map(k => S[k]));
 const FILTERS = ['q', 'open', 'reasoning', 'latest', 'retired', 'priced', 'apiOnly', 'mine', 'plans', 'tier', 'pinnedOnly', 'pins', 'ranges', 'labs', 'labsOnly', 'hidden'];
 const STAGE = [...FILTERS, 'compare', 'efforts', 'lines', 'view'];  // what decides the rows each chart is drawn from
 const SHOWN = ['xscale', 'yscale', 'trim', 'frontier', 'labels', 'lines'];  // with the zoom, the rest of what the large chart reads
-// The metric the second set of standing bars shows: the horizontal one ('x'), or the fixed price or speed picked beside Expanded.
-const topKey = () => S.priceBars === 'x' ? S.x : S.priceBars;
-// Its scale. Costs and times stop at the 80th percentile (dearer bars fade); a higher-is-better figure or a count that a few models
-// dwarf stops at the 92nd percentile when the largest is over 2.5 times it, else at the largest; a date keeps a stub for the oldest.
-function topScale(key, shown) {  // `shown`: the finite figures, smallest first
-  const c = COL.get(key), hi = shown[shown.length - 1], pick = f => shown[Math.floor((shown.length - 1) * f)];
-  if (!shown.length) return { cap: 0, unit: () => 0 };
-  if (c.f === 'd') { const lo = shown[0]; return { cap: hi, unit: v => (v - lo + 30 * 864e5) / (hi - lo + 30 * 864e5) }; }
-  const cap = c.low ? pick(0.8) : shown.length > 16 && hi > pick(0.92) * 2.5 ? pick(0.92) : hi;
-  return { cap, unit: v => Math.min(1, v / cap) };
-}
 const LOCAL_SPEED_TWIN = { speed: 'local_tps', sub_tps: 'local_tps', speed_max: 'local_tps', time: 'local_time' };  // speed/time axes overlay Local alongside API/Sub when Local is on (cost axes swap directly)
 
 // Sizes are kept as the page last reported them. Asking the page for one after anything has been written makes the
@@ -1109,7 +1100,7 @@ function takeDims() {  // 0 if no size moved, 2 if the large chart's own did, 1 
 
 // A small chart is drawn again only when what it shows may have changed. Its key is the state that can change
 // it: all of S but what only the large chart, the table or the grid's own layout read, and the chart's size.
-const NOT_IN_SMALL = new Set(['view', 'x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'cols', 'sort', 'dir', 'tab', 'find', 'fam', 'bx', 'ebx', 'own',
+const NOT_IN_SMALL = new Set(['view', 'x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'bars3', 'cols', 'sort', 'dir', 'tab', 'find', 'fam', 'bx', 'ebx', 'own',
   'splits', 'allBench', 'tx', 'ty', 'expanded', 'split']);
 const SMALL = Object.keys(DEFAULT).filter(k => !NOT_IN_SMALL.has(k));
 const smallKey = size => JSON.stringify([dataVersion, size, $('app').dataset.sheet, SMALL.map(k => S[k])]);
@@ -1327,23 +1318,82 @@ function barName(r) {
   }
   return got;
 }
-const ruler = document.createElement('canvas').getContext('2d'), lineCache = new Map();
-let barFontFamily = '';
-function nameLines(a, b, width, font) {  // how many lines a standing bar's name takes in a column: the model (at most two), then its effort
-  const key = `${a}\u0001${b}\u0001${width}\u0001${font}`;
-  let got = lineCache.get(key);
-  if (got !== undefined) return got;
-  ruler.font = font;
-  let lines = 1, run = 0;
-  const space = ruler.measureText(' ').width;
-  for (const w of a.split(/\s+/)) {
-    const wide = ruler.measureText(w).width;
-    if (run && run + space + wide > width) { lines++; run = wide; } else run += (run ? space : 0) + wide;
-    if (wide > width) { lines += Math.ceil(wide / width) - 1; run = wide % width; }
+// The name under a bar as Artificial Analysis words it: the whole model name and its effort in brackets and lower case ("Claude Fable
+// 5.2 (max)"), in the shortest run of lines none wider than 7.2 ems, the effort kept with the last word of the name when the two fit
+// together, and the lines made as even as it allows.
+const nameRuler = document.createElement('canvas').getContext('2d'), wrapped = new Map(), nameNames = new Map();
+const LEVELS = new Set('max xhigh high medium low minimal none'.split(' '));
+function aaName(r) {
+  let got = nameNames.get(r.slug);
+  if (got === undefined) {
+    const effort = barName(r)[1];
+    nameNames.set(r.slug, got = effort ? `${r.family} (${LEVELS.has(effort.toLowerCase()) ? effort.toLowerCase() : effort})` : r.family);
   }
-  got = Math.min(2, lines) + (b ? 1 : 0);
-  lineCache.set(key, got);
   return got;
+}
+function wrapName(full) {
+  let got = wrapped.get(full);
+  if (got) return got;
+  const A = Paint.AA, L = A.wrapW;
+  nameRuler.font = `${A.nameFs}px ${A.fam}`;
+  const w = t => nameRuler.measureText(t).width;
+  const m = /^(.*?)\s*(\([^)]*\))$/.exec(full), words = (m ? m[1] : full).split(/\s+/).filter(Boolean);
+  const glued = m && words.length ? [...words.slice(0, -1), `${words[words.length - 1]} ${m[2]}`] : full.split(/\s+/).filter(Boolean);
+  const tokens = glued.flatMap(t => w(t) > L ? t.split(' ') : [t]);  // the effort goes with the last word unless the two are too wide for a line
+  // a line is no wider than L, unless it is one word that is
+  const fits = (from, to) => to - from === 1 || w(tokens.slice(from, to).join(' ')) <= L;
+  got = w(full) <= L ? [full] : null;
+  for (let n = 2; !got && n <= Math.min(3, tokens.length); n++) {  // the fewest lines (three at most) that fit; of those, the one whose widest line is narrowest
+    let best = null;
+    const cut = (start, left, acc) => {
+      if (left === 1) {
+        if (!fits(start, tokens.length)) return;
+        const lines = [...acc, tokens.slice(start).join(' ')], ws = lines.map(w), mx = Math.max(...ws);
+        if (!best || mx < best.mx - 1 || (Math.abs(mx - best.mx) <= 1 && ws[0] < best.first)) best = { lines, mx, first: ws[0] };
+        return;
+      }
+      for (let end = start + 1; end <= tokens.length - (left - 1); end++) if (fits(start, end)) cut(end, left - 1, [...acc, tokens.slice(start, end).join(' ')]);
+    };
+    cut(0, n, []);
+    if (best) got = best.lines;
+  }
+  if (!got) {  // more than three lines' worth: two full lines, then what is left on a third, cut short
+    const lines = [];
+    let i = 0;
+    for (let ln = 0; ln < 2 && i < tokens.length; ln++) {
+      let line = tokens[i++];
+      while (i < tokens.length && w(`${line} ${tokens[i]}`) <= L) line += ` ${tokens[i++]}`;
+      lines.push(line);
+    }
+    if (i < tokens.length) lines.push(tokens.slice(i).join(' '));
+    got = lines;
+  }
+  got = got.map(line => {  // a line wider than a line is cut short, with an ellipsis
+    if (w(line) <= L * 1.05) return line;
+    let end = line.length;
+    while (end > 1 && w(line.slice(0, end) + '…') > L * 1.05) end--;
+    return line.slice(0, end) + '…';
+  });
+  wrapped.set(full, got);
+  return got;
+}
+// how far under the baseline a line of a name reaches (turned about the anchor, lines running down and left), and the whole name
+function lineReach(text, j) {
+  const A = Paint.AA, th = A.nameAng * Math.PI / 180;
+  nameRuler.font = `${A.nameFs}px ${A.fam}`;
+  return A.nameAy + nameRuler.measureText(text).width * Math.sin(th) + (j * A.nameLh + A.nameFs * 0.22) * Math.cos(th);
+}
+const nameReach = lines => Math.max(Paint.AA.logoTop + Paint.AA.logo, ...lines.map((t, j) => lineReach(t, j)));
+// a name that reaches farther than `room` loses letters from its farthest line, with an ellipsis, until it does not
+function fitName(lines, room) {
+  lines = lines.slice();
+  for (let guard = 0; guard < 120 && nameReach(lines) > room; guard++) {
+    let far = 0;
+    lines.forEach((t, j) => { if (lineReach(t, j) > lineReach(lines[far], far)) far = j; });
+    const bare = lines[far].replace(/…$/, '');
+    lines[far] = bare.length > 1 ? bare.slice(0, -1).trimEnd() + '…' : bare;
+  }
+  return lines;
 }
 // The rail under standing bars (not the browser's scrollbar): the whole list as a skyline, best first, and the window of it on
 // screen. Drag the window; click the skyline and the bars glide there.
@@ -1388,135 +1438,169 @@ rail.addEventListener('pointerdown', e => {
   rail.addEventListener('pointermove', move);
   rail.addEventListener('lostpointercapture', () => { rail.removeEventListener('pointermove', move); rail.classList.remove('drag'); }, { once: true });
 });
+const DECK_SHARE = 0.44;  // of the screen's height the bars take when the grid of benchmarks is raised under them (the rest of the bars' names take most of it)
+// ---- Standing bars as panels over the same columns: the vertical metric at the bottom (with each model's logo and name under it), the
+// horizontal metric over it, and a third set over that, each as tall as Artificial Analysis draws a bar chart (Paint.AA.plot px for
+// its axis) when the room allows and, when it does not, as many as fit at 35% of that or better.
+const topKey = () => S.priceBars === 'x' ? S.x : S.priceBars;  // the metric the second set shows: the horizontal one ('x'), or a fixed price or speed
+function thirdKey(second, y) {  // the third set's metric: the one picked, or the next that is not already a panel
+  if (!S.bars3) return '';
+  const taken = new Set([y, second]);
+  for (const k of [S.bars3, 'time', extra.plans.length ? 'sub_cost' : 'cost', 'cost', 'speed']) if (COL.has(k) && plottable(k) && !taken.has(k)) return k;
+  return '';
+}
+// A set's scale. Costs and times stop at the 80th percentile (the dearer bars fade); a higher-is-better figure or a count that a few
+// models dwarf stops at the 92nd percentile when the largest is over 2.5 times it, else at the largest; a date keeps a stub for the oldest.
+function topScale(key, shown) {  // `shown`: the finite figures, smallest first
+  const c = COL.get(key), hi = shown[shown.length - 1], pick = f => shown[Math.floor((shown.length - 1) * f)];
+  if (!shown.length) return { cap: 0 };
+  if (c.f === 'd') return { cap: hi };
+  return { cap: c.low ? pick(0.8) : shown.length > 16 && hi > pick(0.92) * 2.5 ? pick(0.92) : hi };
+}
+// the top of an axis of four equal steps that holds `span`: 0 to 80 for 64.8, 0 to 1 for 0.97, 0 to 1600 for 1334
+function niceMax(span) {
+  if (!(span > 0)) return 1;
+  const raw = span / 4, mag = 10 ** Math.floor(Math.log10(raw));
+  for (const m of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (raw <= m * mag * (1 + 1e-9)) return 4 * m * mag;
+  return 40 * mag;
+}
+const isNoApi = r => r.ii !== undefined && r.price_in === undefined && r.price_out === undefined && r.speed === undefined && r.time === undefined;  // AA's "No publicly available API": scored, with no price, speed or time
+
+// The scene of standing bars for a list of models: `w` wide, in `availH` of room (the scene is `h` tall when asked for, else as tall as
+// it needs), and the list's own scroll.
+function makeBarScene(list, front, x, y, { w, availH, h = 0, scroll = 0, sameMode = true }) {
+  const A = Paint.AA, cy = COL.get(y), pins = new Set(S.pins), n = list.length;
+  const atY = reader(y);
+  const second = S.priceBars ? topKey() : '', third = thirdKey(second, y);
+  const keys = [y, ...[second, third].filter(k => k && COL.has(k) && k !== y)];
+  // each panel's figures: the bar, and beside it the Local one where a speed or a time has a Local twin and Local is on
+  const panels = keys.map((key, k) => {
+    const main = k === 0, isSpeed = !main && key === 'speed';
+    const at = main ? atY : isSpeed ? r => S.priced && Number.isFinite(r.sub_tps) ? r.sub_tps : r.speed : reader(key);
+    const textKey = r => isSpeed && S.priced && Number.isFinite(r.sub_tps) ? 'sub_tps' : key;
+    const locKey = L.on ? LOCAL_SPEED_TWIN[key] ?? '' : '', atLoc = locKey ? reader(locKey) : null;
+    const vals = list.map(p => main ? p.y : at(p.r)), locs = list.map(p => atLoc && p.r.localFit ? atLoc(p.r) : NaN);
+    return { key, main, isSpeed, textKey, locKey, vals, locs };
+  });
+  const axes = panels.map(pn => {
+    const c = COL.get(pn.key), all = [...pn.vals, ...pn.locs].filter(Number.isFinite), pos = all.filter(v => v >= 0).sort((a, b) => a - b);
+    if (!all.length) return null;
+    if (c.f === 'd') {  // dates: the oldest keeps a stub
+      const lo = Math.min(...all), hi = Math.max(...all);
+      return { frac: v => (v - lo + 30 * 864e5) / (hi - lo + 30 * 864e5), clip: () => false, max: hi, dated: true };
+    }
+    if (pn.main) {
+      const top = Math.max(...all), bottom = Math.min(...all), floor = Math.min(0, bottom);
+      const log = modeOf('y', y) === 'log' && all.every(v => v >= 0) && all.some(v => v > 0);
+      if (log) {
+        const least = Math.min(...all.filter(v => v > 0)) / 2;
+        return { frac: v => (Math.log10(Math.max(v, least)) - Math.log10(least)) / (Math.log10(top) - Math.log10(least) || 1), clip: () => false, max: top, log };
+      }
+      const max = floor + niceMax(top - floor);
+      return { frac: v => (v - floor) / (max - floor), clip: () => false, max };
+    }
+    const { cap } = topScale(pn.key, pos);
+    if (!(cap > 0)) return null;
+    const max = niceMax(cap);
+    return { frac: v => Math.min(1, v / max), clip: v => v > max, max };
+  });
+  if (!axes[0]) axes[0] = { frac: () => 0, clip: () => false, max: 1 };
+  const live = panels.map((pn, k) => k === 0 || (axes[k] && panels[k].vals.some(Number.isFinite)));
+  const shown = panels.map((pn, k) => k).filter(k => live[k]);
+
+  // the room: the names under the first panel, then as many panels (each a head and a plot) as fit at 35% of full height or more
+  // the names under the columns: the room they take is what the first forty need (at least what a short one does, at most 205 px), and
+  // a name farther down the list that would reach farther is cut short to fit
+  const wrappedNames = list.map(p => wrapName(aaName(p.r)));
+  const reach = Math.min(205, Math.max(150, ...wrappedNames.slice(0, 40).map(nameReach)));
+  const names = wrappedNames.map(lines => fitName(lines, reach));
+  const label = Math.ceil(reach) + 4 + 26;  // 26: the rail
+  const head = c => A.headTop + (c - 1) * A.headMid, room = h ? Math.min(availH, h) : availH;
+  let count = shown.length, f = 1;
+  for (; count >= 1; count--) {
+    f = (room - label - head(count)) / (count * A.plot);
+    if (f >= 0.35) break;
+  }
+  if (count < 1) { count = 1; f = Math.max(0.25, (room - label - head(1)) / A.plot); }
+  f = Math.min(1, f);
+  const span = A.plot * f, total = Math.ceil(label + count * span + (count - 1) * A.headMid + A.headTop);
+  const use = shown.slice(0, count);
+
+  const scenePanels = use.map((k, slot) => {
+    const pn = panels[k], ax = axes[k], c = COL.get(pn.key);
+    const unitNote = !pn.main && ax.max < Math.max(...pn.vals.filter(Number.isFinite), 0) && !ax.dated
+      ? `scale ends at ${show({ [pn.textKey(list[0]?.r ?? {})]: ax.max }, pn.textKey(list[0]?.r ?? {}))}, ${c.f === '$' ? 'dearer' : c.low ? 'longer' : 'bigger'} bars fade` : '';
+    const locNote = pn.locKey ? `solid: ${pn.isSpeed ? 'API/Sub' : pn.key === 'cost' || pn.key === 'time' ? 'API' : pn.main ? '' : 'Sub'} · blue: Local (${L.name})` : '';
+    const title = pn.main ? (use.length > 1 || pn.locKey ? cy.l : '')
+      : pn.isSpeed ? (S.priced ? 'Sub / API tok/s' : 'Output tok/s') : pn.key === 'cost' ? 'API $/task' : c.l;
+    return { key: pn.key, title, note: [locNote.replace(/^solid:  · /, ''), unitNote].filter(Boolean).join(' · '),
+      base: slot === 0 ? label : label + slot * (span + A.headMid), span };
+  });
+  const items = list.map((p, i) => {
+    const r = p.r, m = markOf(r);
+    return {
+      i, slug: r.slug, model: r.model, lines: names[i], creator: r.creator,
+      logo: (typeof LOGOS === 'object' && LOGOS[r.creator]) || '', hue: DATA.colors[r.creator] || m.pair[0],
+      noApi: isNoApi(r), front: S.frontier && front.has(r), pinned: pins.has(r.slug),
+      v: use.map(k => {
+        const pn = panels[k], ax = axes[k], val = pn.vals[i], lv = pn.locs[i], ok = Number.isFinite(val);
+        const text = !ok ? '' : pn.key === 'ii' ? String(Math.round(val)) : show(pn.main ? r : { ...r, [pn.textKey(r)]: val }, pn.textKey(r));  // Intelligence in whole points, as AA prints it
+        return { ok, p: ok ? ax.frac(val) : 0, clip: ok && ax.clip(val), text,
+          loc: Number.isFinite(lv) ? { p: ax.frac(lv), text: show(r, pn.locKey) } : null };
+      }),
+    };
+  });
+  const maxScroll = Math.max(0, A.pad + n * A.step + A.right - w);
+  return {
+    scene: { vert: true, w, h: h || total, scroll: Math.min(scroll, maxScroll), step: A.step, pad: A.pad, label, panels: scenePanels, items,
+      legend: items.some(b => b.noApi), empty: 'No model has a value for this metric.', sameMode, barsOf: y },
+    total, label, main: axes[0],
+  };
+}
+
 function drawBars(x, y) {
-  const box = $('bars'), cx = COL.get(x), cy = COL.get(y), { every, base } = stage.get(poolOf(x, y)), vert = S.vert;
+  const box = $('bars'), cx = COL.get(x), cy = COL.get(y), { every, base } = stage.get(poolOf(x, y));
   const [atX, atY] = [reader(x), reader(y)];
   const points = [];
   for (const r of every) { const py = atY(r); if (Number.isFinite(py)) points.push({ r, x: atX(r), y: py }); }
   const way = c => c.low || c.f === 'd' ? -1 : 1, twin = !!cx.scale && cx.scale === cy.scale;
   const front = new Set(comparing() || twin ? [] : Chart.frontier(points.filter(p => Number.isFinite(p.x)), way(cx), way(cy)).map(p => p.r));
   const list = points.filter(p => base.has(p.r) || front.has(p.r)).sort((a, b) => (b.y - a.y) * (cy.low ? -1 : 1));
-  const mainLocalKey = vert && L.on ? LOCAL_SPEED_TWIN[y] : '', atMainLocal = mainLocalKey ? reader(mainLocalKey) : null;
-  const mainLocals = atMainLocal ? list.map(p => p.r.localFit ? atMainLocal(p.r) : NaN) : [];
-  const values = [...list.map(p => p.y), ...mainLocals.filter(Number.isFinite)];
-  const top = Math.max(...values), bottom = Math.min(...values), floor = Math.min(0, bottom);
-  const log = modeOf('y', y) === 'log' && cy.f !== 'd' && values.length > 0 && values.every(v => v >= 0) && values.some(v => v > 0);  // (a toe has no bars: they start at zero)
-  const least = log ? Math.min(...values.filter(v => v > 0)) / 2 : 0;
-  const along = cy.f === 'd' ? v => (v - bottom + 30 * 864e5) / (top - bottom + 30 * 864e5)  // dates: the oldest keeps a stub
-    : log ? v => (Math.log10(Math.max(v, least)) - Math.log10(least)) / (Math.log10(top) - Math.log10(least) || 1)
-    : v => (v - floor) / (top - floor || 1);
-  box.toggleAttribute('data-vert', vert);
-  const modeChanged = wasVert !== vert;
-  // the list sits between the two rows of controls, with a line of room for the notes when there are any. Sizes are
-  // the page's as last reported (dims), since asking for one here would lay out the list that was just written.
-  const top0 = dims.top + 6, bottom0 = dims.bottom + 6 + ($('hidenote').hidden ? 0 : 28), n = list.length || 1;
-  // standing bars take a third of the screen, names and all, and no more: they are wide enough for a name of two short lines
-  // (the model, then its effort) at 12 px, 66 to 80 px (up to 132 px when comparing a few models), and the list scrolls sideways
-  const colMax = comparing() && list.length <= 10 ? 132 : 80;
-  const col = Math.max(66, Math.min(colMax, Math.floor((dims.w - 16) / n))), font = `600 12px ${barFontFamily ||= getComputedStyle(box).fontFamily}`;
-  const lines = vert ? Math.max(2, ...list.map(p => nameLines(barName(p.r)[0], barName(p.r)[1], col - 14, font))) : 0;
-  const label = lines * 14 + 38;  // the rows of names, and under them the rail
-  // standing bars: a third of the screen at most; with a second set over them, the two share all the room (both as tall as each other)
-  const avail = dims.h - top0 - bottom0, minAvail = S.view === 'compare' ? 310 : 520, both = vert && !S.expanded && !!S.priceBars && avail >= minAvail;
-  const boxH = both ? Math.floor((avail + label - 16) / 2) : Math.max(120, Math.min(avail, Math.round(Math.max(240, innerHeight * 0.33))));
-  // The second set of bars, over the first (standing bars that are not raised, bottom-anchored so the room is over them): each model's price
-  // or output tok/s in its column, on its own baseline (plus paired Local bar beside it when + Local is enabled).
-  const span = boxH - label - 34, deck = S.expanded;
-  const base2 = boxH + 18, span2 = span - 22;  // the caption has its own row over the tallest upper bar and its figure
-  const priceKey = both && span2 >= (S.view === 'compare' ? 42 : 70) ? topKey() : '';
-  const isSpeedBar = priceKey === 'speed';
-  const atPrice = !priceKey ? null : isSpeedBar ? r => S.priced && Number.isFinite(r.sub_tps) ? r.sub_tps : r.speed : reader(priceKey);
-  const showPrice = r => isSpeedBar ? show(r, S.priced && Number.isFinite(r.sub_tps) ? 'sub_tps' : 'speed') : show(r, priceKey);
-  const local2Key = priceKey && L.on ? LOCAL_SPEED_TWIN[priceKey] : '', atLocal2 = local2Key ? reader(local2Key) : null;
-  const prices = atPrice ? list.map(p => atPrice(p.r)) : [];
-  const local2s = atLocal2 ? list.map(p => p.r.localFit ? atLocal2(p.r) : NaN) : [];
-  const shown = [...prices, ...local2s].filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
-  const { cap, unit } = topScale(priceKey || 'sub_cost', shown);
-  const priceOn = !!priceKey && cap > 0;
-  const pins = new Set(S.pins);
-  const total = priceOn ? base2 + span2 + 42 : boxH;
-  const topAt = vert && !deck ? top0 + Math.max(0, dims.h - top0 - bottom0 - total) : top0;
-  const bottomAt = vert && deck ? dims.h - top0 - boxH : bottom0;
+  box.toggleAttribute('data-vert', true);
+  const modeChanged = !wasVert;
+  // the bars sit between the two rows of controls, with a line of room for the notes when there are any. Sizes are the page's as last
+  // reported (dims), since asking for one here would lay out the list that was just written.
+  const deck = S.expanded, top0 = dims.top + 6, bottom0 = dims.bottom + 6 + ($('hidenote').hidden ? 0 : 28);
+  const room = dims.h - top0 - bottom0, availH = deck ? Math.min(room, Math.max(300, Math.round(innerHeight * DECK_SHARE))) : room;  // expanded: the top of the screen, over the raised grid
+  const savedScroll = barScroll.get(y) ?? 0;
+  const { scene, total, main } = makeBarScene(list, front, x, y, { w: Math.max(1, dims.w), availH, scroll: savedScroll, sameMode: !modeChanged });
+  const topAt = deck ? top0 : top0 + Math.max(0, availH - total), bottomAt = deck ? dims.h - top0 - total : bottom0;
   setVar(box, 'top', topAt + 'px');
   setVar(box, 'bottom', bottomAt + 'px');
-  const cap2 = $('barcap');
-  setHidden(cap2, !priceOn);
-  if (priceOn) {
-    const locLegend = local2Key ? ` · solid: ${isSpeedBar ? 'API/Sub' : priceKey === 'cost' || priceKey === 'time' ? 'API' : 'Sub'} · blue: Local (${L.name})` : '';
-    const topFmt = COL.get(priceKey), clipped = cap < shown[shown.length - 1];
-    const capNote = topFmt.f === 'd' || !clipped ? ''
-      : isSpeedBar ? ` · scale ends at ${int(cap)} tok/s`
-      : ` · scale ends at ${show({ [priceKey]: cap }, priceKey)}, ${topFmt.f === '$' ? 'dearer' : topFmt.low ? 'longer' : 'bigger'} bars fade`;
-    setText(cap2, `${isSpeedBar ? (S.priced ? 'Sub / API tok/s' : 'Output tok/s') : priceKey === 'cost' ? 'API $/task' : COL.get(priceKey).l}${locLegend}${capNote}`);
-    setVar(cap2, '--ct', topAt + 4 + 'px');
-  }
-  const rowH = Math.round(Math.max(15, Math.min(20, (dims.h - top0 - bottom0 - 18) / n)));
+  setHidden($('barcap'), true);
   setVar($('rail'), '--rb', bottomAt + 2 + 'px');
+  scene.h = Math.max(1, dims.h - topAt - bottomAt);
 
-  // Persistent lightweight DOM chrome inside #bars: 1 sticky header (horizontal mode only) + 1 virtual scroll sizer.
-  // All bars, price bars, pinned rings, diamonds, and labels render on 1 WebGL2 canvas via Paint.mountBars!
-  if (!barHeadEl || !barHeadEl.isConnected) {
-    barHeadEl = document.createElement('div');
-    barHeadEl.id = 'barhead';
-    box.prepend(barHeadEl);
-  } else if (box.firstElementChild !== barHeadEl) {
-    box.prepend(barHeadEl);
-  }
-  setHidden(barHeadEl, vert || !list.length);
-  if (!vert && list.length) {
-    put(barHeadEl, `<span>Models <small>${list.length}</small></span><span></span><span class="r" title="${esc(cy.l)}${cy.low ? ' · lower is better' : ''}">${esc(cy.l)}</span><span class="r" title="${esc(cx.l)}">${esc(cx.l)}</span><span></span>`);
-  }
+  // Persistent lightweight DOM chrome inside #bars: one virtual scroll sizer. All bars, values, logos and names render on one WebGL2 canvas.
+  if (barHeadEl) setHidden(barHeadEl, true);
   if (!barSizerEl || !barSizerEl.isConnected) {
     barSizerEl = document.createElement('div');
     barSizerEl.className = 'bar-sizer';
     box.append(barSizerEl);
   }
-  const step = vert ? col + 1 : rowH, pad = vert ? 8 : 18;
-  const viewW = Math.max(1, dims.w), viewH = Math.max(1, dims.h - topAt - bottomAt);
-  setVar(barSizerEl, 'width', vert ? `${16 + list.length * step}px` : '1px');
-  setVar(barSizerEl, 'height', vert ? '1px' : `${18 + list.length * rowH}px`);
+  const A = Paint.AA;
+  setVar(barSizerEl, 'width', `${A.pad + list.length * A.step + A.right}px`);
+  setVar(barSizerEl, 'height', '1px');
+  Paint.mountBars(box, scene);
 
-  const items = list.map((p, i) => {
-    const r = p.r, m = markOf(r), [fam, effort] = barName(r);
-    const price = priceOn ? prices[i] : NaN, priced = Number.isFinite(price) && price >= 0;
-    const loc2 = priceOn && local2Key ? local2s[i] : NaN, local2 = Number.isFinite(loc2) && loc2 >= 0;
-    const mainLoc = mainLocalKey ? mainLocals[i] : NaN, hasLocalMain = Number.isFinite(mainLoc);
-    return {
-      i, slug: r.slug, model: r.model, fam, effort,
-      p: along(p.y),
-      hasLocalMain, pLocal: hasLocalMain ? along(mainLoc) : 0, vLocalText: hasLocalMain ? show(r, mainLocalKey) : '',
-      q: priced ? unit(price) : 0,
-      priced, clip: priced && price > cap && cap > 0 && COL.get(priceKey).f !== 'd',
-      local2, q2: local2 ? unit(loc2) : 0, clip2: local2 && loc2 > cap,
-      front: S.frontier && front.has(r),
-      pinned: pins.has(r.slug),
-      hollow: m.hollow, shape: m.shape, color: m.pair,
-      vText: show(r, y),
-      sText: Number.isFinite(p.x) ? show(r, x) : '–',
-      v2Text: priced ? showPrice(r) : '',
-      v2LocalText: local2 ? show(r, local2Key) : '',
-    };
-  });
-
-  const savedScroll = barScroll.get(y) ?? 0;
-  const maxScroll = Math.max(0, (vert ? 16 + list.length * step - viewW : 18 + list.length * rowH - viewH));
-  const curScroll = Math.min(savedScroll, maxScroll);
-  Paint.mountBars(box, {
-    vert, w: viewW, h: viewH, scroll: curScroll,
-    step, col, pad, label, span, span2: priceOn ? span2 : 0, base2,
-    rowW: Math.max(1, viewW - 26),
-    items, empty: 'No model has a value for this metric.',
-    sameMode: !modeChanged, barsOf: y,
-  });
-
-  barLayout = { step, pad: vert ? 8 : 0, count: list.length };
+  barLayout = { step: A.step, pad: 0, count: list.length };
   barsOf = y;
-  wasVert = vert;
-  if (vert) paintRail(list.map(p => ({ c: markOf(p.r).pair, p: along(p.y) })));
+  wasVert = true;
+  paintRail(list.map(p => ({ c: markOf(p.r).pair, p: main.frac(p.y) })));
   later(settleBars);
   $('unzoom').hidden = true;
   drawn.set(box, { bars: true, x, y, every, marks: list.map(p => ({ r: p.r })), rows: new Map(list.map(p => [p.r.slug, p.r])),
-    compared: comparing(), shown: list.length, log, far: [] });  // `rows`: the row drawn, which on an Epoch chart is Epoch's, not AA's, for the same slug
+    compared: comparing(), shown: list.length, log: false, far: [] });  // `rows`: the row drawn, which on an Epoch chart is Epoch's, not AA's, for the same slug
 }
 
 // Markup is written only when it differs from what the element last got: a rewrite makes the browser parse it,
@@ -1910,7 +1994,7 @@ function reveal(box, el, side = 0) {  // scrolls only `box`, never the page, unt
 }
 
 // the raised layer's height, dragged by its top edge
-const showSplit = () => $('app').style.setProperty('--split', decked() ? Math.min(0.7, Math.max(0.4, 1 - (innerHeight * 0.33 + 84) / innerHeight)) : Math.min(S.split, Math.max(0.3, 1 - 300 / innerHeight)));  // under standing bars: the rest of the screen
+const showSplit = () => $('app').style.setProperty('--split', decked() ? Math.min(0.7, Math.max(0.4, 1 - (Math.max(300, innerHeight * DECK_SHARE) + 84) / innerHeight)) : Math.min(S.split, Math.max(0.3, 1 - 300 / innerHeight)));  // under standing bars: the rest of the screen
 const setSplit = share => { S.split = Math.min(0.78, Math.max(0.28, share)); showSplit(); };
 // The grid is one row of benchmarks. Only the All charts button raises it, so the handle resizes a raised layer and nothing more.
 $('grip').addEventListener('pointerdown', e => {
@@ -2148,7 +2232,7 @@ function have(pool, x, y) {  // how many rows have both values, counted only up 
 }
 // The grid depends on all of S but what only the large chart, the table or the dock's size read. While that and
 // its place are as they were (stepping charts, labels, effort lines, zoom), only the highlight can have changed.
-const NOT_IN_GRID = new Set(['x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'cols', 'sort', 'dir', 'view', 'expanded']);
+const NOT_IN_GRID = new Set(['x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'bars3', 'cols', 'sort', 'dir', 'view', 'expanded']);
 let gridKey = '';  // cleared when the window is resized
 let tileAt = new Map(), marked = [];  // `x y` -> the tiles showing that chart, and the ones now marked as the large chart's
 const tileKey = (x, y) => x + '\u0001' + y;
@@ -3472,6 +3556,7 @@ const closeView = () => { if ($('viewpop').matches(':popover-open')) $('viewpop'
 const ACTIONS = {  // returning false means nothing changed yet
   view: () => { Object.assign(S, { view: S.view === 'table' ? 'graphs' : 'table', expanded: false }); },
   pricebars: el => { S.priceBars = S.priceBars === el.dataset.id ? '' : el.dataset.id; },
+  bars3: el => { S.bars3 = S.bars3 === el.dataset.id ? '' : el.dataset.id; },
   localon: () => { L.on = !L.on; saveLocal(); applyPlans(); drawLocal(); later(() => UX.flash($('localbtn'))); },
   opencmp: () => { closeComparePop(); Object.assign(S, { view: S.view === 'compare' ? 'graphs' : 'compare', expanded: false }); },
   cmplocal: () => {
@@ -3735,7 +3820,7 @@ document.addEventListener('keydown', e => {
 // Whatever has just changed flashes, so the eye finds it; the first drawing is quiet. What it adds to the page
 // (a flash, the strip following the chart) is done at the start of the next frame, with the rest of what the frame draws.
 let before = null, beforeText = '';
-const WATCHED = ['compare', 'labs', 'labsOnly', 'hidden', 'trim', 'x', 'y', 'xscale', 'yscale', 'tier', 'priced', 'apiOnly', 'bars', 'vert', 'priceBars', 'pins', 'tab', 'tx', 'ty', 'cols', 'sort', 'dir'];
+const WATCHED = ['compare', 'labs', 'labsOnly', 'hidden', 'trim', 'x', 'y', 'xscale', 'yscale', 'tier', 'priced', 'apiOnly', 'bars', 'vert', 'priceBars', 'bars3', 'pins', 'tab', 'tx', 'ty', 'cols', 'sort', 'dir'];
 let afterwards = new Set(), afterFrame = 0;  // a function asked for twice in a frame is run once
 const later = run => { afterwards.add(run); afterFrame ||= requestAnimationFrame(() => { const todo = afterwards; afterwards = new Set(); afterFrame = 0; todo.forEach(f => f()); }); };
 function announce(count) {
@@ -3788,7 +3873,7 @@ const measure = (name, start, detail) => performance.measure(name, { start, deta
 // the toggles, the chart type and the cost choice show the state; only a change to it, or to the buttons themselves, rewrites them
 let menuKey = '';
 function syncMenu(chosen) {
-  const key = read(['labels', 'trim', 'frontier', 'lines', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'view', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + L.on + L.name + written.get($('subbar'));
+  const key = read(['labels', 'trim', 'frontier', 'lines', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'bars3', 'view', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + L.on + L.name + written.get($('subbar'));
   if (key === menuKey) return;
   menuKey = key;
   // the plan price button: what every lab is priced on, and what the next click gives
@@ -3812,9 +3897,11 @@ function syncMenu(chosen) {
       : el.disabled ? 'Not used while comparing: every effort level shows, joined' : el.dataset.tip);
   }
   for (const el of $('kind').children) setAttr(el, 'aria-pressed', el.dataset.id === kindNow());
-  const showPriceBars = S.bars && S.vert && !S.expanded && S.view !== 'table';
-  setHidden($('pricebars'), !showPriceBars);  // only standing bars with room over them have a second set
+  const showPriceBars = S.bars && S.vert && S.view !== 'table';
+  setHidden($('pricebars'), !showPriceBars);  // the second and third sets of standing bars (when the window has room for them)
+  setHidden($('bars3'), !showPriceBars);
   for (const el of $('pricebars').children) setAttr(el, 'aria-pressed', el.dataset.id === S.priceBars);
+  for (const el of $('bars3').children) setAttr(el, 'aria-pressed', el.dataset.id === S.bars3);
   for (const el of document.querySelectorAll('#costrow [data-act="cost"]')) setAttr(el, 'aria-pressed', el.dataset.id === S.bx);
   syncLiveUi();
 }
@@ -3994,48 +4081,10 @@ function buildFrameScene(snap, w, h, margin) {
       const way = c => c.low || c.f === 'd' ? -1 : 1, twin = !!cx.scale && cx.scale === cy.scale;
       const front = new Set(comparing() || twin ? [] : Chart.frontier(points.filter(p => Number.isFinite(p.x)), way(cx), way(cy)).map(p => p.r));
       const list = points.filter(p => base.has(p.r) || front.has(p.r)).sort((a, b) => (b.y - a.y) * (cy.low ? -1 : 1));
-      const values = list.map(p => p.y), top = Math.max(...values), bottom = Math.min(...values), floor = Math.min(0, bottom);
-      const log = modeOf('y', y) === 'log' && cy.f !== 'd' && values.length > 0 && values.every(v => v >= 0) && values.some(v => v > 0);
-      const least = log ? Math.min(...values.filter(v => v > 0)) / 2 : 0;
-      const along = cy.f === 'd' ? v => (v - bottom + 30 * 864e5) / (top - bottom + 30 * 864e5)
-        : log ? v => (Math.log10(Math.max(v, least)) - Math.log10(least)) / (Math.log10(top) - Math.log10(least) || 1)
-        : v => (v - floor) / (top - floor || 1);
-      const n = list.length || 1;
-      const col = Math.max(54, Math.min(76, Math.floor((w - 16) / Math.min(n, 24))));
-      const label = 66;
-      const avail = Math.max(120, h - (margin?.t ?? 12) - (margin?.b ?? 10));
-      const both = !!S.priceBars && avail >= 320;
-      const boxH = both ? Math.floor((avail + label - 16) / 2) : avail;
-      const span = Math.max(48, boxH - label - 30);
-      const base2 = boxH + 14, span2 = Math.max(40, span - 20);
-      const priceKey = both && span2 >= 50 ? topKey() : '', atPrice = priceKey && reader(priceKey);
-      const prices = priceKey ? list.map(p => atPrice(p.r)) : [], shown = prices.filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
-      const { cap, unit } = topScale(priceKey || 'sub_cost', shown), priceOn = !!priceKey && cap > 0;
-      const pins = new Set(S.pins), step = col + 1, pad = 8;
-      const items = list.map((p, i) => {
-        const r = p.r, m = markOf(r), [fam, effort] = barName(r);
-        const price = priceOn ? prices[i] : NaN, priced = Number.isFinite(price) && price >= 0;
-        return {
-          i, slug: r.slug, model: r.model, fam, effort,
-          p: along(p.y), q: priced ? unit(price) : 0,
-          priced, clip: priced && price > cap && COL.get(priceKey).f !== 'd',
-          front: S.frontier && front.has(r), pinned: pins.has(r.slug),
-          hollow: m.hollow, shape: m.shape, color: m.pair,
-          vText: show(r, y), sText: Number.isFinite(p.x) ? show(r, x) : '–',
-          v2Text: priced ? show(r, priceKey) : '',
-        };
-      });
-      const maxScroll = Math.max(0, 16 + list.length * step - w);
-      const curScroll = Math.min(snap.barScroll ?? 0, maxScroll);
+      const { scene } = makeBarScene(list, front, x, y, { w, availH: h, h, scroll: snap.barScroll ?? 0 });
+      if (!list.length) scene.empty = 'No model has a value for this metric.';
       const labsShown = [...new Set(list.map(p => p.r.creator))].filter(Boolean).slice(0, 10).map(lab => ({ lab, c: colorOf(lab) }));
-      return {
-        kind: 'bars', xCol: cx, yCol: cy, labsShown, priceCap: priceOn ? show({ [priceKey]: cap }, priceKey) : '', priceKey,
-        scene: {
-          vert: true, w, h, scroll: curScroll, step, col, pad, label, span, span2: priceOn ? span2 : 0, base2,
-          rowW: Math.max(1, w - 26), items, sameMode: true,
-          empty: list.length ? '' : 'No model has a value for this metric.',
-        },
-      };
+      return { kind: 'bars', xCol: cx, yCol: cy, labsShown, scene };
     }
 
     let points = [];
@@ -4077,7 +4126,8 @@ function describeDiff(a, b) {
   if (!!lA.on !== !!lB.on || (lA.on && lB.on && lA.preset !== lB.preset)) { keys.push('local'); parts.push(lB.on ? `Local ${lB.name.split(' (')[0]} On` : 'Local Off'); }
   if ((a.speedTier || 'std') !== (b.speedTier || 'std')) { keys.push('speedTier'); parts.push(`Speed: ${b.speedTier}`); }
   if (!!sA.bars !== !!sB.bars) { keys.push('bars'); parts.push(sB.bars ? 'Vertical Bars' : 'Dots'); }
-  if (sA.priceBars !== sB.priceBars && (sA.bars || sB.bars)) { keys.push('priceBars'); parts.push(sB.priceBars ? 'Price Bars On' : 'Price Bars Off'); }
+  if (sA.priceBars !== sB.priceBars && (sA.bars || sB.bars)) { keys.push('priceBars'); parts.push(sB.priceBars ? 'Second Bars On' : 'Second Bars Off'); }
+  if (sA.bars3 !== sB.bars3 && (sA.bars || sB.bars)) { keys.push('bars3'); parts.push(sB.bars3 ? 'Third Bars On' : 'Third Bars Off'); }
   if (sA.frontier !== sB.frontier) { keys.push('frontier'); parts.push(sB.frontier ? 'Frontier On' : 'Frontier Off'); }
   if (sA.lines !== sB.lines) { keys.push('lines'); parts.push(sB.lines ? 'Effort Lines On' : 'Effort Lines Off'); }
   if (sA.labels !== sB.labels) { keys.push('labels'); parts.push(sB.labels ? 'Labels On' : 'Labels Off'); }

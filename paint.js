@@ -875,7 +875,7 @@ const Paint = (() => {
       layout(location=1) in vec4 a_r1;   // x1, y1, w1, h1 (CSS px)
       layout(location=2) in vec4 a_fill; // fillLin.rgb, fillA
       layout(location=3) in vec4 a_bdr;  // bdrLin.rgb, bdrA
-      layout(location=4) in vec4 a_sty;  // alpha0, alpha1, radius_css, flags (1=top2,2=right2,4=all1,8=pinned2,16=clipTop,32=topRadOnly)
+      layout(location=4) in vec4 a_sty;  // alpha0, alpha1, radius_css, flags (1=top2,2=right2,4=all1,8=pinned2,16=clipTop,32=topRadOnly,64=checker)
       flat out vec4 v_r0; flat out vec4 v_r1; flat out vec4 v_fill; flat out vec4 v_bdr; flat out vec4 v_sty;
       void main() {
         vec4 r0 = a_r0 * u_dpr, r1 = a_r1 * u_dpr;
@@ -919,6 +919,13 @@ const Paint = (() => {
           float mask = 1.0;
           if ((fl & 16) != 0) mask = smoothstep(0.0, 0.55, (P.y - r.y) / max(r.w, 1.0));
           float fa = v_fill.a * mask;
+          vec3 fillRgb = v_fill.rgb;
+          // 64: the checker of a model with no public API, as Artificial Analysis draws it: 10.4 px cells from the bar's top, the
+          // second tone (carried in the border colour) on every other one, the pattern 4.4 px to the left of the bar
+          if ((fl & 64) != 0) {
+            vec2 q = vec2(P.x - r.x + 4.4 * u_dpr, P.y - r.y) / (10.4 * u_dpr);
+            if (mod(floor(q.x) + floor(q.y), 2.0) > 0.5) fillRgb = v_bdr.rgb;
+          }
           float ba = 0.0;
           if ((fl & 4) != 0) {
             float bw = 1.0 * u_dpr;
@@ -928,7 +935,7 @@ const Paint = (() => {
             if ((fl & 2) != 0) ba = max(ba, v_bdr.a * clamp(2.0 * u_dpr - (r.x + r.z - P.x) + 0.5, 0.0, 1.0) * mask);
           }
           // Border over fill (premultiplied)
-          vec3 innerRgb = v_bdr.rgb * ba + v_fill.rgb * fa * (1.0 - ba);
+          vec3 innerRgb = v_bdr.rgb * ba + fillRgb * fa * (1.0 - ba);
           float innerA = ba + fa * (1.0 - ba);
           col = innerRgb * cov;
           a = innerA * cov;
@@ -2699,47 +2706,176 @@ const Paint = (() => {
     return busy;
   }
 
-  // ---- WebGL2 + Canvas2D Bar Chart Engine (Bars, Vertical, Expanded, Price Bars) ----
-  // Replaces 1,500+ DOM nodes and SVG feGaussianBlur with 1 WebGL2 canvas, zero DOM churn,
-  // C1 spring choreography (underdamped height bounce + critically-damped slide), and exact
-  // linear-light multi-slice analytic 1MHz motion blur across bars, outlines, diamonds, and labels!
+  // ---- WebGL2 + Canvas2D Bar Chart Engine: standing bars drawn like Artificial Analysis's own bar chart ----
+  // One canvas, one or more stacked panels over the same columns: the vertical metric at the bottom with each model's logo and
+  // name under it, and up to two more over it (the horizontal metric, a third). C1 spring choreography (underdamped height
+  // bounce + critically-damped slide) and exact linear-light multi-slice analytic motion blur across bars, values and names.
   const barScenes = new Map(); // canvas -> barState
 
-  function evalBarState(b, st, t, scene) {
-    const targetH = scene.vert ? Math.max(3, b.p * scene.span) : Math.max(3, b.p * scene.rowW);
-    const targetHL = b.hasLocalMain ? Math.max(3, b.pLocal * scene.span) : 0;
-    const targetH2 = b.priced ? Math.max(2, b.q * scene.span2) : 0;
-    const targetH2L = b.local2 ? Math.max(2, b.q2 * scene.span2) : 0;
-    if (!st) {
-      return {
-        pos: b.i * scene.step, vPos: 0,
-        h: targetH, vH: 0,
-        hL: targetHL, vHL: 0,
-        h2: targetH2, vH2: 0,
-        h2L: targetH2L, vH2L: 0,
-        lbl: scene.label, vLbl: 0,
-        b2: scene.base2, vB2: 0,
-        alpha: 1, born: false,
-      };
+  // Geometry and type in CSS px, measured off Artificial Analysis's own chart (a 2000 px wide export of it), so the two read alike:
+  // 4.1225 px per point of Intelligence (a 0-80 axis is 329.8 px), bars 48.9 px wide on a 65.82 px step with rounded tops, dashed
+  // grid lines in four equal steps, the value centred in the bar, a 28 px logo under it, and the name in two or three short lines
+  // turned 60 degrees (Arial 19.4 px, 18 px apart) running down and left from the logo.
+  const AA = {
+    fam: 'Arial, "Helvetica Neue", Helvetica, sans-serif',
+    bg: '#ffffff', ink: '#000000', dim: '#6b6b6b', grid: '#c8c8c8', accent: '#1c66c9', hover: '#f1f1f3', edge: '#d9d9d9',
+    step: 65.82, barW: 48.9, plot: 329.8, radius: 5, pad: 63.6, gridL: 64, right: 30,
+    dash: [3.6, 6.9], gridW: 1.5,
+    valFs: 21, titleFs: 24, noteFs: 15,
+    logo: 28, logoTop: 14.2,
+    nameFs: 19.4, nameInk: 0.5, nameAng: 60, nameLh: 18, nameAx: -1.6, nameAy: 56.2, wrapW: 139.7,  // a name wraps in lines no wider than 7.2 ems
+    cell: 10.4, cellPhase: 4.4, lift: 0.12,  // the checker of a model with no public API: cell size, phase, how much lighter the second tone is
+    headTop: 76, headMid: 50, capTop: 50, capMid: 22,  // the room over the top panel, over each other panel, and the caption's baseline in each
+  };
+  const LOGO_DIR = 'logos/';
+
+  // A lab's logo, once its file has arrived (the sprite of a name is made again then: its key says whether the logo is in it)
+  const logoCache = new Map();
+  function logoOf(file) {
+    if (!file) return null;
+    let e = logoCache.get(file);
+    if (!e) {
+      const img = new Image();
+      e = { img, ok: false };
+      img.onload = () => { e.ok = true; for (const bs of barScenes.values()) bs.dirty = true; wake(); };
+      img.src = LOGO_DIR + file;
+      logoCache.set(file, e);
     }
-    return {
-      pos: spVal(b.i * scene.step, st.sPos, t, W_POS),
-      vPos: spVel(st.sPos, t, W_POS),
-      h: spBVal(targetH, st.sH, t),
-      vH: spBVel(st.sH, t),
-      hL: spBVal(targetHL, st.sHL, t),
-      vHL: spBVel(st.sHL, t),
-      h2: spBVal(targetH2, st.sH2, t),
-      vH2: spBVel(st.sH2, t),
-      h2L: spBVal(targetH2L, st.sH2L, t),
-      vH2L: spBVel(st.sH2L, t),
-      lbl: spVal(scene.label, st.sLbl, t, W_POS),
-      vLbl: spVel(st.sLbl, t, W_POS),
-      b2: spVal(scene.base2, st.sB2, t, W_POS),
-      vB2: spVel(st.sB2, t, W_POS),
-      alpha: st.alpha,
-      born: st.born,
-    };
+    return e.ok ? e.img : null;
+  }
+
+  // A lab colour, its luminance (white or black ink over it) and the lighter tone of the checker
+  const hues = new Map();
+  function hueOf(css) {
+    let h = hues.get(css);
+    if (h) return h;
+    const [r, g, b] = rgb(css), L = 0.2126 * srgbChToLin(r) + 0.7152 * srgbChToLin(g) + 0.0722 * srgbChToLin(b);
+    const R = r / 255, G = g / 255, B = b / 255, mx = Math.max(R, G, B), mn = Math.min(R, G, B), l = (mx + mn) / 2, d = mx - mn;
+    const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+    const hh = d === 0 ? 0 : mx === R ? ((G - B) / d + 6) % 6 : mx === G ? (B - R) / d + 2 : (R - G) / d + 4;
+    const l2 = Math.min(1, l + AA.lift), c = (1 - Math.abs(2 * l2 - 1)) * s, x = c * (1 - Math.abs(hh % 2 - 1)), m = l2 - c / 2;
+    const [r1, g1, b1] = hh < 1 ? [c, x, 0] : hh < 2 ? [x, c, 0] : hh < 3 ? [0, c, x] : hh < 4 ? [0, x, c] : hh < 5 ? [x, 0, c] : [c, 0, x];
+    h = { lin: lin(css), L, ink: L > 0.5 ? [0, 0, 0] : [1, 1, 1], light: [r1 + m, g1 + m, b1 + m].map(v => srgbChToLin(Math.round(v * 255))) };
+    hues.set(css, h);
+    return h;
+  }
+
+  // The logo and name under a column, one RGBA sprite: the logo centred a little below the baseline, then each line of the name
+  // right-aligned on a point down and to the left of it, turned about it.
+  function makeLabelSprite(b, dpr) {
+    const img = logoOf(b.logo);
+    const key = `N|${dpr}|${b.lines.join('\u0001')}|${b.logo}|${img ? 1 : 0}|${b.hue}`;
+    let s = sprites.get(key);
+    if (s) return s;
+    if (sprites.size > 1600) clearSprites();
+    const font = `${AA.nameFs}px ${AA.fam}`;
+    sample.font = font;
+    const asc = AA.nameFs * 0.74, desc = AA.nameFs * 0.22, th = AA.nameAng * Math.PI / 180, cs = Math.cos(th), sn = Math.sin(th);
+    const ax = AA.nameAx, ay = AA.nameAy, widths = b.lines.map(t => sample.measureText(t).width);
+    let x0 = -AA.logo / 2, x1 = AA.logo / 2, y0 = AA.logoTop, y1 = AA.logoTop + AA.logo;
+    b.lines.forEach((t, j) => {
+      for (const [u, v] of [[-widths[j], j * AA.nameLh - asc], [0, j * AA.nameLh - asc], [-widths[j], j * AA.nameLh + desc], [0, j * AA.nameLh + desc]]) {
+        const X = ax + u * cs + v * sn, Y = ay - u * sn + v * cs;
+        x0 = Math.min(x0, X); x1 = Math.max(x1, X); y0 = Math.min(y0, Y); y1 = Math.max(y1, Y);
+      }
+    });
+    const pad = 3, ox = Math.floor(x0) - pad, oy = Math.floor(y0) - pad, cw = Math.ceil(x1) + pad - ox, ch = Math.ceil(y1) + pad - oy;
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.ceil(cw * dpr));
+    cv.height = Math.max(1, Math.ceil(ch * dpr));
+    const g = cv.getContext('2d');
+    g.scale(dpr, dpr);
+    g.translate(-ox, -oy);
+    const lx = -AA.logo / 2, ly = AA.logoTop;
+    if (img) g.drawImage(img, lx, ly, AA.logo, AA.logo);
+    else {  // no logo (a lab that arrived after the logos were fetched, or one still on its way): its colour and initial
+      g.beginPath(); g.roundRect(lx, ly, AA.logo, AA.logo, 6); g.fillStyle = b.hue; g.fill();
+      g.fillStyle = hueOf(b.hue).L > 0.5 ? '#000' : '#fff'; g.font = `700 15px ${AA.fam}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText((b.creator || '?').replace(/[^A-Za-z0-9]/g, '').slice(0, 2), 0, ly + AA.logo / 2 + 0.5);
+      g.textBaseline = 'alphabetic';
+    }
+    g.save();
+    g.translate(ax, ay);
+    g.rotate(-th);
+    g.font = font; g.textAlign = 'right'; g.textBaseline = 'alphabetic'; g.fillStyle = AA.ink;
+    g.strokeStyle = AA.ink; g.lineWidth = AA.nameInk; g.lineJoin = 'round';  // Arial is a little lighter than the face AA's names are set in: a hair of outline makes up the ink
+    b.lines.forEach((t, j) => { g.strokeText(t, 0, j * AA.nameLh); g.fillText(t, 0, j * AA.nameLh); });
+    g.restore();
+    s = { canvas: cv, cw, ch, ox, oy, mode: 1, gen: spriteGen };
+    sprites.set(key, s);
+    return s;
+  }
+
+  // The legend swatch: a small checker in grey, as Artificial Analysis marks a model with no publicly available API
+  function makeSwatchSprite(dpr) {
+    const key = `K|${dpr}`;
+    let s = sprites.get(key);
+    if (s) return s;
+    const cw = 29, ch = 21, cv = document.createElement('canvas');
+    cv.width = Math.ceil(cw * dpr); cv.height = Math.ceil(ch * dpr);
+    const g = cv.getContext('2d');
+    g.scale(dpr, dpr);
+    g.beginPath(); g.roundRect(0, 0, cw, ch, 4); g.clip();
+    for (let j = 0; j < 3; j++) for (let i = 0; i < 5; i++) { g.fillStyle = (i + j) % 2 ? '#b6b6b6' : '#d4d4d4'; g.fillRect(i * 7, j * 7, 7, 7); }
+    s = { canvas: cv, cw, ch, mode: 1, gen: spriteGen };
+    sprites.set(key, s);
+    return s;
+  }
+
+  // ---- the animated numbers of a bar: its column, the height of its bar and of its Local bar in each panel, and each panel's baseline ----
+  const isBounce = k => k.charCodeAt(0) === 72 || k.charCodeAt(0) === 76;  // H*, L*: heights spring with a little overshoot
+  function barTargets(b, sc) {
+    const t = { pos: b.i * sc.step };
+    sc.panels.forEach((pn, k) => {
+      const v = b.v[k];
+      t['H' + k] = v?.ok ? Math.max(2, v.p * pn.span) : 0;
+      t['L' + k] = v?.loc ? Math.max(2, v.loc.p * pn.span) : 0;
+      t['B' + k] = pn.base;
+    });
+    return t;
+  }
+  const springAt = (k, tgt, s, t) => !s ? tgt : isBounce(k) ? spBVal(tgt, s, t) : spVal(tgt, s, t, W_POS);
+  const springVel = (k, s, t) => !s ? 0 : isBounce(k) ? spBVel(s, t) : spVel(s, t, W_POS);
+
+  function evalBarState(b, st, t, sc) {
+    const tg = barTargets(b, sc), val = {}, vel = {};
+    for (const k in tg) { const s = st?.s?.[k]; val[k] = springAt(k, tg[k], s, t); vel[k] = springVel(k, s, t); }
+    return { val, vel, alpha: st ? st.alpha : 1 };
+  }
+
+  // The springs that carry the bars of the last scene to this one: a model keeps its column and its bars glide, a new one grows in,
+  // one that is gone fades (a ghost, for as long as it takes).
+  function carryBars(old, oldStates, oldT, scene, prevGhosts) {
+    const items = new Map(), ghosts = [], oldMap = new Map();
+    let moving = false;
+    for (const b of old.items) oldMap.set(b.slug, { b, st: evalBarState(b, oldStates?.get(b.slug), oldT, old) });
+    const newSlugs = new Set(scene.items.map(b => b.slug));
+    for (const b of scene.items) {
+      const hit = oldMap.get(b.slug);
+      if (!hit) { items.set(b.slug, { s: null, alpha: 1, born: true }); moving = true; continue; }
+      const tg = barTargets(b, scene), s = {};
+      let any = false;
+      for (const k in tg) {
+        const cur = k in hit.st.val ? hit.st.val[k] : isBounce(k) ? 0 : tg[k], vel = hit.st.vel[k] ?? 0;
+        const sp = isBounce(k) ? spBNew(cur, tg[k], vel) : spNew(cur, tg[k], vel, W_POS);
+        if (sp) { s[k] = sp; any = true; }
+      }
+      if (any) moving = true;
+      items.set(b.slug, { s: any ? s : null, alpha: hit.st.alpha, born: false });
+    }
+    for (const g of prevGhosts ?? []) {
+      const nextAge = (g.age0 ?? 0) + oldT;
+      if (nextAge < 0.085) { ghosts.push({ ...g, age0: nextAge }); moving = true; }
+    }
+    const visLo = old.scroll - old.step * 2, visHi = old.scroll + old.w + old.step * 2;
+    for (const b of old.items) {
+      if (newSlugs.has(b.slug)) continue;
+      const cur = oldMap.get(b.slug).st, pos = cur.val.pos;
+      if (pos + old.step < visLo || pos > visHi) continue;
+      ghosts.push({ b, val: cur.val, sc: old, alpha: cur.alpha, age0: 0 });
+      moving = true;
+    }
+    return { items, ghosts, moving };
   }
 
   function mountBars(host, scene) {
@@ -2760,66 +2896,17 @@ const Paint = (() => {
       canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
     }
     const prev = barScenes.get(canvas);
-    const itemsMap = new Map();
-    const ghosts = [];
-    let moving = false;
-
+    let carried = null;
     if (prev && prev.scene && timing.smooth && scene.sameMode && prev.scene.items.length && scene.items.length) {
-      const old = prev.scene;
       const now = prev.moving && prev.last ? prev.last : performance.now();
       const oldT = prev.moving ? (prev.t0 !== null ? Math.max(0, (now - prev.t0) / 1000 * timing.speed) : 0) : 10;
-      const oldMap = new Map();
-      for (const b of old.items) oldMap.set(b.slug, { b, st: evalBarState(b, prev.items.get(b.slug), oldT, old) });
-      const newSlugs = new Set(scene.items.map(b => b.slug));
-
-      for (const b of scene.items) {
-        const hit = oldMap.get(b.slug);
-        if (!hit) {
-          itemsMap.set(b.slug, { sPos: null, sH: null, sHL: null, sH2: null, sH2L: null, sLbl: null, sB2: null, alpha: 1, born: true });
-          moving = true;
-          continue;
-        }
-        const cur = hit.st;
-        const targetPos = b.i * scene.step;
-        const targetH = scene.vert ? Math.max(3, b.p * scene.span) : Math.max(3, b.p * scene.rowW);
-        const targetHL = b.hasLocalMain ? Math.max(3, b.pLocal * scene.span) : 0;
-        const targetH2 = b.priced ? Math.max(2, b.q * scene.span2) : 0;
-        const targetH2L = b.local2 ? Math.max(2, b.q2 * scene.span2) : 0;
-        const sPos = spNew(cur.pos, targetPos, cur.vPos, W_POS);
-        const sH = spBNew(cur.h, targetH, cur.vH);
-        const sHL = (b.hasLocalMain || hit.b.hasLocalMain) ? spBNew(cur.hL, targetHL, cur.vHL) : null;
-        const sH2 = (b.priced || hit.b.priced) ? spBNew(cur.h2, targetH2, cur.vH2) : null;
-        const sH2L = (b.local2 || hit.b.local2) ? spBNew(cur.h2L, targetH2L, cur.vH2L) : null;
-        const sLbl = spNew(cur.lbl, scene.label, cur.vLbl, W_POS);
-        const sB2 = spNew(cur.b2, scene.base2, cur.vB2, W_POS);
-        if (sPos || sH || sHL || sH2 || sH2L || sLbl || sB2) moving = true;
-        itemsMap.set(b.slug, { sPos, sH, sHL, sH2, sH2L, sLbl, sB2, alpha: cur.alpha, born: false });
-      }
-
-      // Carry forward still-fading ghosts + capture newly exiting visible bars
-      const carry = g => { const nextAge = (g.age0 ?? 0) + oldT; return nextAge < 0.085 ? { ...g, age0: nextAge } : null; };
-      for (const g of prev.ghosts) { const c = carry(g); if (c) { ghosts.push(c); moving = true; } }
-      const viewSpan = old.vert ? old.w : old.h;
-      const visLo = old.scroll - old.step * 2, visHi = old.scroll + viewSpan + old.step * 2;
-      for (const b of old.items) {
-        if (newSlugs.has(b.slug)) continue;
-        const cur = oldMap.get(b.slug).st;
-        if (cur.pos + old.step < visLo || cur.pos > visHi) continue;
-        ghosts.push({
-          b, pos: cur.pos, h: cur.h, h2: cur.h2, lbl: cur.lbl, b2: cur.b2,
-          col: old.col, step: old.step, rowW: old.rowW, pad: old.pad, vert: old.vert,
-          alpha: cur.alpha, age0: 0,
-        });
-        moving = true;
-      }
-    } else {
-      for (const b of scene.items) itemsMap.set(b.slug, { sPos: null, sH: null, sHL: null, sH2: null, sH2L: null, sLbl: null, sB2: null, alpha: 1, born: false });
+      carried = carryBars(prev.scene, prev.items, oldT, scene, prev.ghosts);
     }
-
+    const items = carried?.items ?? new Map(scene.items.map(b => [b.slug, { s: null, alpha: 1, born: false }])), moving = !!carried?.moving;
     const bs = {
       canvas, scene,
-      items: itemsMap,
-      ghosts,
+      items,
+      ghosts: carried?.ghosts ?? [],
       moving,
       t0: moving && prev?.moving && prev.last ? prev.last : null,
       last: moving && prev?.moving && prev.last ? prev.last : 0,
@@ -2850,18 +2937,28 @@ const Paint = (() => {
     wake();
   }
 
-  function barAt(host, localX, localY) {
+  function barAt(host, localX) {
     const canvas = host?.querySelector(':scope > canvas.bar-canvas');
     const bs = canvas && barScenes.get(canvas);
     if (!bs || !bs.scene.items.length) return null;
-    const sc = bs.scene;
-    if (sc.vert) {
-      const idx = Math.floor((localX + sc.scroll - sc.pad) / sc.step);
-      return idx >= 0 && idx < sc.items.length ? sc.items[idx] : null;
-    }
-    if (localY < sc.pad) return null;
-    const idx = Math.floor((localY + sc.scroll - sc.pad) / sc.step);
+    const sc = bs.scene, idx = Math.floor((localX + sc.scroll - sc.pad) / sc.step);
     return idx >= 0 && idx < sc.items.length ? sc.items[idx] : null;
+  }
+
+  // Text of a bar is fitted to it: the largest size up to `max` at which the widest word, measured, fits `width`; never below `min`.
+  const barRuler = document.createElement('canvas').getContext('2d'), barFits = new Map();
+  function fitFont(weight, max, min, text, width) {
+    const key = `${weight}|${max}|${min}|${text}|${width}`;
+    let px = barFits.get(key);
+    if (px === undefined) {
+      const words = String(text).split(/\s+/);
+      for (px = max; px > min; px -= 0.5) {
+        barRuler.font = `${weight} ${px}px ${AA.fam}`;
+        if (Math.max(...words.map(w => barRuler.measureText(w).width)) <= width) break;
+      }
+      barFits.set(key, px);
+    }
+    return `${weight} ${px}px ${AA.fam}`;
   }
 
   function paintBarsGL(canvas, bs, now, ov = null) {
@@ -2871,10 +2968,9 @@ const Paint = (() => {
       canvas._gl = false;
       return paintBars2D(canvas, bs, now, ov);
     }
-    const gl = st.gl, dark = ov?.dark ?? night.matches, pal = ov?.dark !== undefined ? paletteFor(dark) : colours();
-    const dpr = ov?.dpr ?? (devicePixelRatio || 1), n = dark ? 1 : 0;
-    const bgL = lin(pal.bg), textL = lin(pal.text), dimL = lin(pal.dim), accL = lin(pal.accent), hoverL = lin(pal.hover);
-    const sc = bs.scene, items = sc.items, vert = sc.vert;
+    const gl = st.gl, dpr = ov?.dpr ?? (devicePixelRatio || 1);
+    const bgL = lin(AA.bg), inkL = lin(AA.ink), gridL = lin(AA.grid), dimL = lin(AA.dim), accL = lin(AA.accent), hoverL = lin(AA.hover);
+    const sc = bs.scene, items = sc.items, panels = sc.panels, npan = panels.length;
     GL.ensureSize(st, canvas.width, canvas.height);
     GL.checkAtlas(st);
 
@@ -2887,7 +2983,7 @@ const Paint = (() => {
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      const sp = makeTextSprite(`11.5px ${pal.family}`, sc.empty || 'No model has a value for this metric.', false, dpr);
+      const sp = makeTextSprite(`15px ${AA.fam}`, sc.empty || 'No model has a value for this metric.', false, dpr);
       const x = Math.round((sc.w / 2 - sp.pad - sp.w / 2) * dpr), y = Math.round((30 - sp.up) * dpr);
       const c = pushSprite(st, 0, sp, x, y, x, y, dimL, 1, 1);
       GL.flushSprites(st, st.sprArr, c, bgL);
@@ -2918,7 +3014,7 @@ const Paint = (() => {
       if (tTail >= 0.30) {
         moving = bs.moving = false;
         bs.ghosts.length = 0;
-        for (const it of bs.items.values()) { it.sPos = it.sH = it.sHL = it.sH2 = it.sH2L = it.sLbl = it.sB2 = null; it.born = false; }
+        for (const it of bs.items.values()) { it.s = null; it.born = false; }
       } else {
         busy = true;
       }
@@ -2928,60 +3024,30 @@ const Paint = (() => {
     // Smooth interactive dimming (legend spotlight & hover)
     const { hot: ringed, lit: keeps } = state;
     const anyHot = !!ringed;
-    const viewSpan = vert ? sc.w : sc.h;
+    const viewSpan = sc.w;
     const visLo = sc.scroll - sc.step * 2, visHi = sc.scroll + viewSpan + sc.step * 2;
+    const tgts = new Map();
+    const tgtOf = b => tgts.get(b) ?? tgts.set(b, barTargets(b, sc)).get(b);
+    const valAt = (b, it, k, t) => it?.s?.[k] ? springAt(k, tgtOf(b)[k], it.s[k], t) : tgtOf(b)[k];
 
     // Collect visible items & compute peak motion for adaptive slicing
     const visItems = [];
     let maxMove = 0;
-    if (!moving) {
-      const i0 = Math.max(0, Math.floor((sc.scroll - sc.pad) / sc.step) - 1);
-      const i1 = Math.min(items.length - 1, Math.ceil((sc.scroll + viewSpan - sc.pad) / sc.step) + 1);
-      for (let i = i0; i <= i1; i++) {
-        const b = items[i], it = bs.items.get(b.slug);
-        const tgtA = keeps && !keeps(b) ? 0.18 : (anyHot && b.model !== ringed ? 0.6 : 1);
-        if (it && Math.abs(it.alpha - tgtA) > 0.004) {
-          it.alpha += (tgtA - it.alpha) * propStep;
-          if (Math.abs(it.alpha - tgtA) <= 0.004) it.alpha = tgtA; else busy = true;
-        }
-        visItems.push(b);
+    for (let i = 0; i < items.length; i++) {
+      const b = items[i], it = bs.items.get(b.slug);
+      if (!moving && (i * sc.step + sc.pad + sc.step < sc.scroll - sc.step || i * sc.step + sc.pad > sc.scroll + viewSpan + sc.step)) continue;
+      const tgtA = keeps && !keeps(b) ? 0.18 : (anyHot && b.model !== ringed ? 0.6 : 1);
+      if (it && Math.abs(it.alpha - tgtA) > 0.004) {
+        it.alpha += (tgtA - it.alpha) * propStep;
+        if (Math.abs(it.alpha - tgtA) <= 0.004) it.alpha = tgtA; else busy = true;
       }
-    } else {
-      for (let i = 0; i < items.length; i++) {
-        const b = items[i], it = bs.items.get(b.slug);
-        const tgtA = keeps && !keeps(b) ? 0.18 : (anyHot && b.model !== ringed ? 0.6 : 1);
-        if (it && Math.abs(it.alpha - tgtA) > 0.004) {
-          it.alpha += (tgtA - it.alpha) * propStep;
-          if (Math.abs(it.alpha - tgtA) <= 0.004) it.alpha = tgtA; else busy = true;
-        }
-        const targetPos = i * sc.step;
-        const p0 = it?.sPos ? spVal(targetPos, it.sPos, tTail, W_POS) : targetPos;
-        const p1 = it?.sPos ? spVal(targetPos, it.sPos, tHead, W_POS) : targetPos;
-        if (Math.max(p0, p1) + sc.step < visLo || Math.min(p0, p1) > visHi) continue;
-        visItems.push(b);
-        const dp = Math.abs(p1 - p0);
-        if (dp > maxMove) maxMove = dp;
-        if (it?.sH) {
-          const th = vert ? Math.max(3, b.p * sc.span) : Math.max(3, b.p * sc.rowW);
-          const dh = Math.abs(spBVal(th, it.sH, tHead) - spBVal(th, it.sH, tTail));
-          if (dh > maxMove) maxMove = dh;
-        }
-        if (it?.sHL) {
-          const th = b.hasLocalMain ? Math.max(3, b.pLocal * sc.span) : 0;
-          const dh = Math.abs(spBVal(th, it.sHL, tHead) - spBVal(th, it.sHL, tTail));
-          if (dh > maxMove) maxMove = dh;
-        }
-        if (it?.sH2) {
-          const th = b.priced ? Math.max(2, b.q * sc.span2) : 0;
-          const dh = Math.abs(spBVal(th, it.sH2, tHead) - spBVal(th, it.sH2, tTail));
-          if (dh > maxMove) maxMove = dh;
-        }
-        if (it?.sH2L) {
-          const th = b.local2 ? Math.max(2, b.q2 * sc.span2) : 0;
-          const dh = Math.abs(spBVal(th, it.sH2L, tHead) - spBVal(th, it.sH2L, tTail));
-          if (dh > maxMove) maxMove = dh;
-        }
+      if (moving) {
+        const tg = tgtOf(b);
+        const p0 = valAt(b, it, 'pos', tTail), p1 = valAt(b, it, 'pos', tHead);
+        if (Math.max(p0, p1) + sc.step + sc.pad < sc.scroll - sc.step * 2 || Math.min(p0, p1) + sc.pad > visHi) continue;
+        if (it?.s) for (const k in it.s) maxMove = Math.max(maxMove, Math.abs(springAt(k, tg[k], it.s[k], tHead) - springAt(k, tg[k], it.s[k], tTail)));
       }
+      visItems.push(b);
     }
 
     const spanSec = moving ? tHead - tTail : 0;
@@ -2996,33 +3062,11 @@ const Paint = (() => {
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
 
-    // Fonts
-    const fam = pal.family;
-    const fDia = `9px ${fam}`;
-    // Standing bars' text is fitted to the bar itself (a score bar is col - 14 wide, a price bar col - 22): the largest size up to
-    // `max` at which the widest word, measured, is no wider than the bar; never below `min`. Measured once per size and text.
-    const ruler = document.createElement('canvas').getContext('2d'), fits = new Map();
-    const fit = (weight, max, min, text, width) => {
-      const key = `${fam}|${weight}|${max}|${min}|${text}|${width}`;
-      let px = fits.get(key);
-      if (px === undefined) {
-        const words = String(text).split(/\s+/);
-        for (px = max; px > min; px -= 0.5) {
-          ruler.font = `${weight} ${px}px ${fam}`;
-          if (Math.max(...words.map(w => ruler.measureText(w).width)) <= width) break;
-        }
-        fits.set(key, px);
-      }
-      return `${weight} ${px}px ${fam}`;
-    };
-    const valV = (text, col) => fit(650, 20, 10, text, col - 14), prV = (text, col) => fit(600, 13, 9, text, col - 22);
-    const halfV = (text, w) => fit(600, 12.5, 8.5, text, Math.max(20, w));
-    const nameV = (text, col) => fit(600, 12, 10, text, col - 14), effV = (text, col) => fit(500, 11, 9, text, col - 14);
-    const fNameH = `11.5px ${fam}`, fValH = `650 11.5px ${fam}`;
-    const padL = 14, nameW = clamp(sc.w * 0.21, 150, 260);
-    const frX = padL + nameW + 4 + 7, vRight = padL + nameW + 4 + 14 + 4 + 70, sRight = vRight + 4 + 78;
+    const dashId = dashIdOf(AA.dash);
+    const fDia = `11px ${AA.fam}`, fTitle = `${AA.titleFs}px ${AA.fam}`, fNote = `${AA.noteFs}px ${AA.fam}`;
+    const inset = (sc.step - AA.barW) / 2;
 
-    const pushWord = (cnt, font, text, x0, y0, x1, y1, align, inkL, a0, a1, snap) => {
+    const pushWord = (cnt, font, text, x0, y0, x1, y1, align, ink, a0, a1, snap) => {
       if (!text || (a0 <= 0.002 && a1 <= 0.002)) return cnt;
       const sp = makeTextSprite(font, text, false, dpr);
       const anchor = sp.pad + (align === 'left' ? 0 : align === 'right' ? sp.w : sp.w / 2);
@@ -3030,17 +3074,12 @@ const Paint = (() => {
       const py0 = snap ? Math.round((y0 - sp.up) * dpr) : (y0 - sp.up) * dpr;
       const px1 = snap ? px0 : (x1 - anchor) * dpr;
       const py1 = snap ? py0 : (y1 - sp.up) * dpr;
-      return pushSprite(st, cnt, sp, px0, py0, px1, py1, inkL, a0, a1);
+      return pushSprite(st, cnt, sp, px0, py0, px1, py1, ink, a0, a1);
     };
-
-    const pushWrap = (cnt, font, text, maxW, maxLines, lineH, align, x0, top0, x1, top1, inkL, a0, a1, snap) => {
-      if (!text || (a0 <= 0.002 && a1 <= 0.002)) return { cnt, lines: 0 };
-      const sp = makeWrappedTextSprite(font, text, maxW, maxLines, lineH, align, dpr);
-      const px0 = snap ? Math.round((x0 - sp.pad) * dpr) : (x0 - sp.pad) * dpr;
-      const py0 = snap ? Math.round((top0 - sp.pad) * dpr) : (top0 - sp.pad) * dpr;
-      const px1 = snap ? px0 : (x1 - sp.pad) * dpr;
-      const py1 = snap ? py0 : (top1 - sp.pad) * dpr;
-      return { cnt: pushSprite(st, cnt, sp, px0, py0, px1, py1, inkL, a0, a1), lines: sp.lines };
+    const pushPic = (cnt, sp, x0, y0, x1, y1, a0, a1, snap) => {  // a ready-made RGBA sprite, at its top left
+      if (a0 <= 0.002 && a1 <= 0.002) return cnt;
+      const px0 = snap ? Math.round(x0 * dpr) : x0 * dpr, py0 = snap ? Math.round(y0 * dpr) : y0 * dpr;
+      return pushSprite(st, cnt, sp, px0, py0, snap ? px0 : x1 * dpr, snap ? py0 : y1 * dpr, inkL, a0, a1);
     };
 
     for (let sIdx = 0; sIdx < S; sIdx++) {
@@ -3055,166 +3094,117 @@ const Paint = (() => {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-      // Clip below horizontal sticky header (18px) when in horizontal mode
-      if (!vert && sc.pad > 0) {
-        const clipH = Math.max(0, st.rh - Math.floor(sc.pad * dpr));
-        gl.enable(gl.SCISSOR_TEST);
-        gl.scissor(0, 0, st.rw, clipH);
+      let rc = 0, lc = 0, spc = 0;
+
+      // 0) the column under the pointer (or the legend's spotlight), behind everything
+      for (let vi = 0; vi < visItems.length; vi++) {
+        const b = visItems[vi], it = bs.items.get(b.slug);
+        if (!(b.slug === bs.hovered || (ringed && b.model === ringed))) continue;
+        const x0 = sc.pad + valAt(b, it, 'pos', t0s) - sc.scroll, x1 = sc.pad + valAt(b, it, 'pos', t1s) - sc.scroll;
+        rc = pushRect(st, rc, x0, 0, sc.step, sc.h, x1, 0, sc.step, sc.h, hoverL, 1, hoverL, 0, 1, 1, 3, 0);
+      }
+      if (rc) { GL.flushRects(st, st.rectArr, rc, dpr, inkL); rc = 0; }
+
+      // 1) the dashed grid of each panel: its baseline and four equal steps up to the top of the axis
+      const gx0 = Math.max(0, AA.gridL - sc.scroll), gx1 = sc.w - AA.right;
+      for (let k = 0; k < npan; k++) {
+        const pn = panels[k];
+        for (let j = 0; j <= 4; j++) {
+          const y = Math.round((sc.h - pn.base - pn.span * j / 4) * dpr) / dpr;
+          lc = pushLine(st, st.lineArr, lc, gx0, y, gx1, y, gx0, y, gx1, y, gridL, 1, 1, AA.gridW / 2, dashId, 0, 0, 0);
+        }
+      }
+      GL.flushLines(st, st.lineArr, lc, dpr);
+
+      // 2) captions: the title of each panel, and the legend of the checker where a model with no public API is on screen
+      for (let k = 0; k < npan; k++) {
+        const pn = panels[k], top = sc.h - pn.base - pn.span, by = top - (k === npan - 1 ? AA.capTop : AA.capMid);
+        let x = 36;
+        if (pn.title) {
+          spc = pushWord(spc, fTitle, pn.title, x, by, x, by, 'left', inkL, 1, 1, true);
+          sample.font = fTitle;
+          x += sample.measureText(pn.title).width + 14;
+          if (pn.note) {
+            spc = pushWord(spc, fNote, pn.note, x, by, x, by, 'left', dimL, 1, 1, true);
+            sample.font = fNote;
+            x += sample.measureText(pn.note).width + 34;
+          }
+        }
+        if (k === 0 && sc.legend) {
+          const lx = pn.title ? x + 20 : 36;
+          spc = pushPic(spc, makeSwatchSprite(dpr), lx, by - 18.7, lx, by - 18.7, 1, 1, true);
+          spc = pushWord(spc, fTitle, 'No publicly available API', lx + 44, by, lx + 44, by, 'left', inkL, 1, 1, true);
+        }
       }
 
-      let rc = 0, dc = 0, spc = 0;
-
-      // 1) Exiting ghost bars (fade out early in 0..85ms)
+      // 3) exiting ghost bars (fade out early in 0..85ms)
       if (moving && bs.ghosts.length) {
         for (const g of bs.ghosts) {
           const dt0 = g.age0 + t0s, dt1 = g.age0 + t1s;
           const a0 = g.alpha * leaveAt(dt0), a1 = g.alpha * leaveAt(dt1);
           if (a0 <= 0.002 && a1 <= 0.002) continue;
-          const b = g.b, colL = lin(b.color[n]);
-          if (g.vert) {
-            const x = g.pad + g.pos - sc.scroll;
-            const by = sc.h - g.lbl - g.h;
-            const flags = (b.hollow ? 4 : 1) | 32 | (b.pinned ? 8 : 0);
-            rc = pushRect(st, rc, x + 7, by, g.col - 14, g.h, x + 7, by, g.col - 14, g.h, colL, b.hollow ? 0.09 : 0.30, colL, 1, a0, a1, 2, flags);
-            if (b.priced && g.h2 > 0.5) {
-              const py = sc.h - g.b2 - g.h2;
-              const pFlags = (b.hollow ? 4 : 1) | 32 | (b.clip ? 16 : 0);
-              rc = pushRect(st, rc, x + 11, py, g.col - 22, g.h2, x + 11, py, g.col - 22, g.h2, colL, b.hollow ? 0 : 0.22, colL, 0.70, a0, a1, 2, pFlags);
-            }
-            spc = pushWord(spc, valV(b.vText, g.col), b.vText, x + g.col / 2, by - 4, x + g.col / 2, by - 4, 'center', textL, a0, a1, true);
-          } else {
-            const y = g.pad + g.pos - sc.scroll;
-            const flags = (b.hollow ? 4 : 2) | (b.pinned ? 8 : 0);
-            rc = pushRect(st, rc, padL, y + 1.5, g.h, sc.step - 3, padL, y + 1.5, g.h, sc.step - 3, colL, b.hollow ? 0.09 : 0.30, colL, 1, a0, a1, 2, flags);
-          }
+          const b = g.b, hue = hueOf(b.hue), gs = g.sc, ginset = (gs.step - AA.barW) / 2, x = gs.pad + g.val.pos - sc.scroll + ginset;
+          gs.panels.forEach((pn, k) => {
+            const v = b.v[k], h = g.val['H' + k];
+            if (!v?.ok || !(h > 0.5)) return;
+            rc = pushRect(st, rc, x, sc.h - g.val['B' + k] - h, AA.barW, h, x, sc.h - g.val['B' + k] - h, AA.barW, h, hue.lin, 1, hue.lin, 0, a0, a1, AA.radius, 32);
+          });
         }
       }
 
-      // 2) Active visible bars
+      // 4) active visible bars
       for (let vi = 0; vi < visItems.length; vi++) {
-        const b = visItems[vi], it = bs.items.get(b.slug);
-        const colL = lin(b.color[n]);
-        const targetPos = b.i * sc.step;
+        const b = visItems[vi], it = bs.items.get(b.slug), hue = hueOf(b.hue);
         const born = moving && it?.born;
         const enter0 = born ? enterDotAt(t0s) : 1, enter1 = born ? enterDotAt(t1s) : 1;
         const baseA = it ? it.alpha : 1;
         const a0 = baseA * enter0, a1 = baseA * enter1;
         if (a0 <= 0.002 && a1 <= 0.002) continue;
+        const stillPos = !moving || !it?.s?.pos;
+        const px0 = sc.pad + valAt(b, it, 'pos', t0s) - sc.scroll, px1 = sc.pad + valAt(b, it, 'pos', t1s) - sc.scroll;
+        const rise0 = born ? (1 - enter0) * 10 : 0, rise1 = born ? (1 - enter1) * 10 : 0;
+        const cx0 = px0 + sc.step / 2, cx1 = px1 + sc.step / 2;
 
-        const p0 = moving && it?.sPos ? spVal(targetPos, it.sPos, t0s, W_POS) : targetPos;
-        const p1 = moving && it?.sPos ? spVal(targetPos, it.sPos, t1s, W_POS) : targetPos;
-        const isHot = b.slug === bs.hovered || (ringed && b.model === ringed);
-        const stillPos = !moving || !it?.sPos;
-
-        if (vert) {
-          const targetH = Math.max(3, b.p * sc.span);
-          const h0 = moving && it?.sH ? Math.max(2, spBVal(targetH, it.sH, t0s)) : (born ? targetH * enter0 : targetH);
-          const h1 = moving && it?.sH ? Math.max(2, spBVal(targetH, it.sH, t1s)) : (born ? targetH * enter1 : targetH);
-          const lbl0 = moving && it?.sLbl ? spVal(sc.label, it.sLbl, t0s, W_POS) : sc.label;
-          const lbl1 = moving && it?.sLbl ? spVal(sc.label, it.sLbl, t1s, W_POS) : sc.label;
-          const rise0 = born ? (1 - enter0) * 10 : 0, rise1 = born ? (1 - enter1) * 10 : 0;
-
-          const x0 = sc.pad + p0 - sc.scroll, x1 = sc.pad + p1 - sc.scroll;
-          const by0 = sc.h - lbl0 - h0 + rise0, by1 = sc.h - lbl1 - h1 + rise1;
-
-          // Hover/hot column tint & top accent bar
-          if (isHot) {
-            rc = pushRect(st, rc, x0, 0, sc.col, sc.h, x1, 0, sc.col, sc.h, hoverL, 1, hoverL, 0, a0, a1, 3, 0);
-            rc = pushRect(st, rc, x0 + 7, 0, sc.col - 14, 2, x1 + 7, 0, sc.col - 14, 2, accL, 1, accL, 0, a0, a1, 1, 0);
-          }
-
-          // Score bar (or paired API/Sub + Local main bars when local overlay is active on a speed/cost Y axis)
-          const flags = (b.hollow ? 4 : 1) | 32 | (b.pinned ? 8 : 0);
-          const stillVal = stillPos && (!moving || (!it?.sH && !it?.sLbl && !born));
-          if (b.hasLocalMain) {
-            const bw = Math.max(8, (sc.col - 16) / 2);
-            const targetHL = Math.max(3, b.pLocal * sc.span);
-            const hl0 = moving && it?.sHL ? Math.max(2, spBVal(targetHL, it.sHL, t0s)) : (born ? targetHL * enter0 : targetHL);
-            const hl1 = moving && it?.sHL ? Math.max(2, spBVal(targetHL, it.sHL, t1s)) : (born ? targetHL * enter1 : targetHL);
-            const byl0 = sc.h - lbl0 - hl0 + rise0, byl1 = sc.h - lbl1 - hl1 + rise1;
-            const lx0 = x0 + 7 + bw + 2, lx1 = x1 + 7 + bw + 2;
-            rc = pushRect(st, rc, x0 + 7, by0, bw, h0, x1 + 7, by1, bw, h1, colL, b.hollow ? 0.09 : 0.30, colL, 1, a0, a1, 2, flags);
-            rc = pushRect(st, rc, lx0, byl0, bw, hl0, lx1, byl1, bw, hl1, accL, 0.16, accL, 0.95, a0, a1, 2, 4 | 32);
-            spc = pushWord(spc, halfV(b.vText, bw + 4), b.vText, x0 + 7 + bw / 2, by0 - 4, x1 + 7 + bw / 2, by1 - 4, 'center', textL, a0, a1, stillVal);
-            const stillL = stillPos && (!moving || (!it?.sHL && !it?.sLbl && !born));
-            spc = pushWord(spc, halfV(b.vLocalText, bw + 4), b.vLocalText, lx0 + bw / 2, byl0 - 4, lx1 + bw / 2, byl1 - 4, 'center', accL, a0, a1, stillL);
-            if (b.front) spc = pushWord(spc, fDia, '◆', x0 + sc.col / 2, Math.min(by0, byl0) - 22, x1 + sc.col / 2, Math.min(by1, byl1) - 22, 'center', accL, a0, a1, stillVal && stillL);
+        for (let k = 0; k < npan; k++) {
+          const v = b.v[k];
+          if (!v?.ok) continue;
+          const stillK = stillPos && (!moving || (!it?.s?.['H' + k] && !it?.s?.['B' + k] && !born));
+          const h0 = Math.max(0.5, valAt(b, it, 'H' + k, t0s) * (born ? enter0 : 1)), h1 = Math.max(0.5, valAt(b, it, 'H' + k, t1s) * (born ? enter1 : 1));
+          const base0 = valAt(b, it, 'B' + k, t0s), base1 = valAt(b, it, 'B' + k, t1s);
+          const by0 = sc.h - base0 - h0 + rise0, by1 = sc.h - base1 - h1 + rise1;
+          const flags = 32 | (b.pinned && k === 0 ? 8 : 0) | (v.clip ? 16 : 0) | (b.noApi ? 64 : 0);
+          const loc = v.loc;
+          const bw = loc ? (AA.barW - 2) / 2 : AA.barW, bx0 = px0 + inset, bx1 = px1 + inset;
+          rc = pushRect(st, rc, bx0, by0, bw, h0, bx1, by1, bw, h1, hue.lin, 1, hue.light, 1, a0, a1, AA.radius, flags);
+          // the value: centred in the bar, in the ink that reads on its colour; over the bar when it is short, faded or paired
+          const roomy = !loc && !v.clip && h0 >= 34 && h1 >= 34;
+          if (roomy) {
+            const f = fitFont(400, AA.valFs, 11, v.text, AA.barW - 4), fs = parseFloat(/(\d+(?:\.\d+)?)px/.exec(f)[1]);
+            spc = pushWord(spc, f, v.text, cx0, by0 + h0 / 2 + fs * 0.358, cx1, by1 + h1 / 2 + fs * 0.358, 'center', hue.ink, a0, a1, stillK);
           } else {
-            rc = pushRect(st, rc, x0 + 7, by0, sc.col - 14, h0, x1 + 7, by1, sc.col - 14, h1, colL, b.hollow ? 0.09 : 0.30, colL, 1, a0, a1, 2, flags);
-            spc = pushWord(spc, valV(b.vText, sc.col), b.vText, x0 + sc.col / 2, by0 - 4, x1 + sc.col / 2, by1 - 4, 'center', textL, a0, a1, stillVal);
-            if (b.front) spc = pushWord(spc, fDia, '◆', x0 + sc.col / 2, by0 - 25, x1 + sc.col / 2, by1 - 25, 'center', accL, a0, a1, stillVal);
+            const f = fitFont(400, loc ? 13 : AA.valFs, 10, v.text, bw + (loc ? 8 : 4));
+            spc = pushWord(spc, f, v.text, bx0 + bw / 2, by0 - 7, bx1 + bw / 2, by1 - 7, 'center', inkL, a0, a1, stillK);
           }
-
-          // Model name (2 lines max) + effort under baseline
-          const nameTop0 = sc.h - lbl0 + 5 + rise0, nameTop1 = sc.h - lbl1 + 5 + rise1;
-          const stillName = stillPos && (!moving || (!it?.sLbl && !born));
-          const wr = pushWrap(spc, nameV(b.fam, sc.col), b.fam, sc.col - 14, 2, 14, 'center', x0 + 7, nameTop0, x1 + 7, nameTop1, textL, a0, a1, stillName);
-          spc = wr.cnt;
-          if (b.effort) {
-            const effOff = wr.lines * 14;
-            spc = pushWrap(spc, effV(b.effort, sc.col), b.effort, sc.col - 14, 1, 13, 'center', x0 + 7, nameTop0 + effOff, x1 + 7, nameTop1 + effOff, dimL, a0, a1, stillName).cnt;
+          if (loc) {
+            const hl0 = Math.max(0.5, valAt(b, it, 'L' + k, t0s) * (born ? enter0 : 1)), hl1 = Math.max(0.5, valAt(b, it, 'L' + k, t1s) * (born ? enter1 : 1));
+            const lx0 = bx0 + bw + 2, lx1 = bx1 + bw + 2, ly0 = sc.h - base0 - hl0 + rise0, ly1 = sc.h - base1 - hl1 + rise1;
+            rc = pushRect(st, rc, lx0, ly0, bw, hl0, lx1, ly1, bw, hl1, accL, 0.16, accL, 0.95, a0, a1, 2, 4 | 32);
+            const f = fitFont(400, 13, 10, loc.text, bw + 8);
+            spc = pushWord(spc, f, loc.text, lx0 + bw / 2, ly0 - 7, lx1 + bw / 2, ly1 - 7, 'center', accL, a0, a1, stillK);
           }
-
-          // Upper bar (price or tok/s over score bar; paired API/Sub + Local when local2 is present)
-          if (b.priced || b.local2) {
-            const b2_0 = moving && it?.sB2 ? spVal(sc.base2, it.sB2, t0s, W_POS) : sc.base2;
-            const b2_1 = moving && it?.sB2 ? spVal(sc.base2, it.sB2, t1s, W_POS) : sc.base2;
-            const paired = b.priced && b.local2;
-            const pw = paired ? Math.max(8, (sc.col - 18) / 2) : sc.col - 22;
-            const pxL0 = paired ? x0 + 8 : x0 + 11, pxL1 = paired ? x1 + 8 : x1 + 11;
-            const pxR0 = paired ? pxL0 + pw + 2 : x0 + 11, pxR1 = paired ? pxL1 + pw + 2 : x1 + 11;
-            if (b.priced) {
-              const targetH2 = Math.max(2, b.q * sc.span2);
-              const ph0 = moving && it?.sH2 ? Math.max(1.5, spBVal(targetH2, it.sH2, t0s)) : (born ? targetH2 * enter0 : targetH2);
-              const ph1 = moving && it?.sH2 ? Math.max(1.5, spBVal(targetH2, it.sH2, t1s)) : (born ? targetH2 * enter1 : targetH2);
-              const py0 = sc.h - b2_0 - ph0 + rise0, py1 = sc.h - b2_1 - ph1 + rise1;
-              const pFlags = (b.hollow ? 4 : 1) | 32 | (b.clip ? 16 : 0);
-              rc = pushRect(st, rc, pxL0, py0, pw, ph0, pxL1, py1, pw, ph1, colL, b.hollow ? 0 : 0.22, colL, 0.70, a0, a1, 2, pFlags);
-              const stillPr = stillPos && (!moving || (!it?.sH2 && !it?.sB2 && !born));
-              const f2 = paired ? halfV(b.v2Text, pw + 4) : prV(b.v2Text, sc.col);
-              spc = pushWord(spc, f2, b.v2Text, pxL0 + pw / 2, py0 - 4, pxL1 + pw / 2, py1 - 4, 'center', textL, a0, a1, stillPr);
-            }
-            if (b.local2) {
-              const targetH2L = Math.max(2, b.q2 * sc.span2);
-              const pl0 = moving && it?.sH2L ? Math.max(1.5, spBVal(targetH2L, it.sH2L, t0s)) : (born ? targetH2L * enter0 : targetH2L);
-              const pl1 = moving && it?.sH2L ? Math.max(1.5, spBVal(targetH2L, it.sH2L, t1s)) : (born ? targetH2L * enter1 : targetH2L);
-              const ply0 = sc.h - b2_0 - pl0 + rise0, ply1 = sc.h - b2_1 - pl1 + rise1;
-              const lFlags = 4 | 32 | (b.clip2 ? 16 : 0);
-              rc = pushRect(st, rc, pxR0, ply0, pw, pl0, pxR1, ply1, pw, pl1, accL, 0.16, accL, 0.95, a0, a1, 2, lFlags);
-              const stillL2 = stillPos && (!moving || (!it?.sH2L && !it?.sB2 && !born));
-              const f2l = paired ? halfV(b.v2LocalText, pw + 4) : prV(b.v2LocalText, sc.col);
-              spc = pushWord(spc, f2l, b.v2LocalText, pxR0 + pw / 2, ply0 - 4, pxR1 + pw / 2, ply1 - 4, 'center', accL, a0, a1, stillL2);
-            }
+          if (b.front && k === 0) {
+            const up = roomy ? 14 : 34;
+            spc = pushWord(spc, fDia, '◆', cx0, by0 - up + 8, cx1, by1 - up + 8, 'center', accL, a0, a1, stillK);
           }
-        } else {
-          // Horizontal list row
-          const targetW = Math.max(3, b.p * sc.rowW);
-          const w0 = moving && it?.sH ? Math.max(2, spBVal(targetW, it.sH, t0s)) : (born ? targetW * enter0 : targetW);
-          const w1 = moving && it?.sH ? Math.max(2, spBVal(targetW, it.sH, t1s)) : (born ? targetW * enter1 : targetW);
-          const slideX0 = born ? (1 - enter0) * 10 : 0, slideX1 = born ? (1 - enter1) * 10 : 0;
-          const y0 = sc.pad + p0 - sc.scroll, y1 = sc.pad + p1 - sc.scroll;
-          const mid0 = y0 + sc.step * 0.5, mid1 = y1 + sc.step * 0.5;
-          const baseY0 = mid0 + 4, baseY1 = mid1 + 4;
-
-          if (isHot) {
-            rc = pushRect(st, rc, padL, y0, sc.rowW, sc.step, padL, y1, sc.rowW, sc.step, hoverL, 1, hoverL, 0, a0, a1, 3, 0);
-            rc = pushRect(st, rc, padL - 8, y0 + 2, 3, sc.step - 4, padL - 8, y1 + 2, 3, sc.step - 4, accL, 1, accL, 0, a0, a1, 1.5, 0);
-          }
-          const flags = (b.hollow ? 4 : 2) | (b.pinned ? 8 : 0);
-          rc = pushRect(st, rc, padL + slideX0, y0 + 1.5, w0, sc.step - 3, padL + slideX1, y1 + 1.5, w1, sc.step - 3, colL, b.hollow ? 0.09 : 0.30, colL, 1, a0, a1, 2, flags);
-          dc = pushDot(st, st.dotArr, dc, padL + 12 + slideX0, mid0, padL + 12 + slideX1, mid1, 3.6, 3.6, a0, a1, colL, SHAPE_ID[b.shape] ?? 0, b.hollow ? 1 : 0, 0, 0, 0, 1, false, 0);
-
-          const stillRow = stillPos && !born;
-          const fullText = b.effort ? `${b.fam} ${b.effort}` : b.fam;
-          spc = pushWrap(spc, fNameH, fullText, nameW - 22, 1, sc.step, 'left', padL + 20 + slideX0, mid0 - 6, padL + 20 + slideX1, mid1 - 6, textL, a0, a1, stillRow).cnt;
-          if (b.front) spc = pushWord(spc, fDia, '◆', frX + slideX0, mid0 + 2.5, frX + slideX1, mid1 + 2.5, 'center', accL, a0, a1, stillRow);
-          spc = pushWord(spc, fValH, b.vText, vRight + slideX0, baseY0, vRight + slideX1, baseY1, 'right', textL, a0, a1, stillRow);
-          spc = pushWord(spc, fNameH, b.sText, sRight + slideX0, baseY0, sRight + slideX1, baseY1, 'right', dimL, a0, a1, stillRow);
         }
+
+        // the logo and the name under the first panel's baseline
+        const sp = makeLabelSprite(b, dpr);
+        const baseline0 = sc.h - valAt(b, it, 'B0', t0s) + rise0, baseline1 = sc.h - valAt(b, it, 'B0', t1s) + rise1;
+        spc = pushPic(spc, sp, cx0 + sp.ox, baseline0 + sp.oy, cx1 + sp.ox, baseline1 + sp.oy, a0, a1, stillPos && (!moving || (!it?.s?.B0 && !born)));
       }
 
-      GL.flushRects(st, st.rectArr, rc, dpr, textL);
-      if (dc) GL.flushDots(st, st.dotArr, dc, dpr, bgL, textL);
+      GL.flushRects(st, st.rectArr, rc, dpr, inkL);
       GL.flushSprites(st, st.sprArr, spc, bgL);
 
       if (S > 1) GL.addSlice(st);
@@ -3228,81 +3218,90 @@ const Paint = (() => {
     return busy;
   }
 
-  // Lightweight Canvas2D fallback for bars when WebGL2 is unavailable
+  // Lightweight Canvas2D fallback for bars when WebGL2 is unavailable (no springs, no motion blur; the same chart)
   function paintBars2D(canvas, bs, now, ov = null) {
     const began = performance.now();
-    const ctx = canvas.getContext('2d'), dark = ov?.dark ?? night.matches, pal = ov?.dark !== undefined ? paletteFor(dark) : colours();
-    const dpr = ov?.dpr ?? (devicePixelRatio || 1), n = dark ? 1 : 0;
-    const sc = bs.scene, items = sc.items, vert = sc.vert;
+    const ctx = canvas.getContext('2d');
+    const dpr = ov?.dpr ?? (devicePixelRatio || 1);
+    const sc = bs.scene, items = sc.items, npan = sc.panels.length;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, sc.w, sc.h);
+    ctx.fillStyle = AA.bg;
+    ctx.fillRect(0, 0, sc.w, sc.h);
     if (!items.length) {
-      ctx.font = `11.5px ${pal.family}`; ctx.fillStyle = pal.dim; ctx.textAlign = 'center';
+      ctx.font = `15px ${AA.fam}`; ctx.fillStyle = AA.dim; ctx.textAlign = 'center';
       ctx.fillText(sc.empty || 'No model has a value for this metric.', sc.w / 2, 30);
       bs.dirty = false; bs.busy = false;
       stats.painted++; stats.ms += performance.now() - began;
       return false;
     }
     const { hot: ringed, lit: keeps } = state;
-    const viewSpan = vert ? sc.w : sc.h;
     const i0 = Math.max(0, Math.floor((sc.scroll - sc.pad) / sc.step) - 1);
-    const i1 = Math.min(items.length - 1, Math.ceil((sc.scroll + viewSpan - sc.pad) / sc.step) + 1);
-    const padL = 14, nameW = clamp(sc.w * 0.21, 150, 260);
-    const frX = padL + nameW + 11, vRight = padL + nameW + 92, sRight = vRight + 82;
-    for (let i = i0; i <= i1; i++) {
-      const b = items[i], col = b.color[n];
-      ctx.globalAlpha = keeps && !keeps(b) ? 0.18 : (ringed && b.model !== ringed ? 0.6 : 1);
-      if (vert) {
-        const x = sc.pad + i * sc.step - sc.scroll;
-        const baseAlpha = keeps && !keeps(b) ? 0.18 : (ringed && b.model !== ringed ? 0.6 : 1);
-        const bh = Math.max(3, b.p * sc.span), by = sc.h - sc.label - bh;
-        if (b.hasLocalMain) {
-          const bw = Math.max(8, (sc.col - 16) / 2), bhL = Math.max(3, b.pLocal * sc.span), byL = sc.h - sc.label - bhL;
-          ctx.fillStyle = col; ctx.globalAlpha = baseAlpha * (b.hollow ? 0.09 : 0.30); ctx.fillRect(x + 7, by, bw, bh);
-          ctx.globalAlpha = baseAlpha; ctx.fillStyle = col; ctx.fillRect(x + 7, by, bw, 2);
-          ctx.fillStyle = pal.accent; ctx.globalAlpha = baseAlpha * 0.16; ctx.fillRect(x + 9 + bw, byL, bw, bhL);
-          ctx.globalAlpha = baseAlpha; ctx.strokeStyle = pal.accent; ctx.lineWidth = 1.2; ctx.strokeRect(x + 9.5 + bw, byL + 0.5, bw - 1, bhL - 1);
-          ctx.font = `600 10px ${pal.family}`; ctx.textAlign = 'center';
-          ctx.fillStyle = pal.text; ctx.fillText(b.vText, x + 7 + bw / 2, by - 4);
-          ctx.fillStyle = pal.accent; ctx.fillText(b.vLocalText, x + 9 + bw * 1.5, byL - 4);
-        } else {
-          ctx.fillStyle = col; ctx.globalAlpha = baseAlpha * (b.hollow ? 0.09 : 0.30);
-          ctx.fillRect(x + 7, by, sc.col - 14, bh);
-          ctx.globalAlpha = baseAlpha;
-          ctx.fillStyle = col; ctx.fillRect(x + 7, by, sc.col - 14, 2);
-          if (b.pinned) { ctx.strokeStyle = pal.text; ctx.lineWidth = 2; ctx.strokeRect(x + 6, by - 1, sc.col - 12, bh + 2); }
-          ctx.font = `650 ${Math.min(20, Math.max(10, Math.floor((sc.col - 14) / (b.vText.length * 0.6))))}px ${pal.family}`; ctx.fillStyle = pal.text; ctx.textAlign = 'center';
-          ctx.fillText(b.vText, x + sc.col / 2, by - 4);
-        }
-        ctx.globalAlpha = baseAlpha; ctx.fillStyle = pal.text;
-        ctx.font = `600 12px ${pal.family}`; ctx.fillText(b.fam.slice(0, 10), x + sc.col / 2, sc.h - sc.label + 17);
-        if (b.priced || b.local2) {
-          const paired = b.priced && b.local2, pw = paired ? Math.max(8, (sc.col - 18) / 2) : sc.col - 22;
-          const pxL = paired ? x + 8 : x + 11, pxR = paired ? pxL + pw + 2 : x + 11;
-          ctx.font = `600 10px ${pal.family}`; ctx.textAlign = 'center';
-          if (b.priced) {
-            const ph = Math.max(2, b.q * sc.span2), py = sc.h - sc.base2 - ph;
-            ctx.fillStyle = col; ctx.globalAlpha = baseAlpha * 0.22; ctx.fillRect(pxL, py, pw, ph);
-            ctx.globalAlpha = baseAlpha; ctx.fillStyle = col; ctx.fillRect(pxL, py, pw, 2);
-            ctx.fillStyle = pal.text; ctx.fillText(b.v2Text, pxL + pw / 2, py - 4);
-          }
-          if (b.local2) {
-            const pl = Math.max(2, b.q2 * sc.span2), ply = sc.h - sc.base2 - pl;
-            ctx.fillStyle = pal.accent; ctx.globalAlpha = baseAlpha * 0.16; ctx.fillRect(pxR, ply, pw, pl);
-            ctx.globalAlpha = baseAlpha; ctx.strokeStyle = pal.accent; ctx.lineWidth = 1.2; ctx.strokeRect(pxR + 0.5, ply + 0.5, pw - 1, pl - 1);
-            ctx.fillStyle = pal.accent; ctx.fillText(b.v2LocalText, pxR + pw / 2, ply - 4);
-          }
-        }
-      } else {
-        const y = sc.pad + i * sc.step - sc.scroll, bw = Math.max(3, b.p * sc.rowW);
-        ctx.fillStyle = col; ctx.globalAlpha *= (b.hollow ? 0.09 : 0.30);
-        ctx.fillRect(padL, y + 1.5, bw, sc.step - 3);
-        ctx.globalAlpha = keeps && !keeps(b) ? 0.18 : (ringed && b.model !== ringed ? 0.6 : 1);
-        ctx.font = `11.5px ${pal.family}`; ctx.fillStyle = pal.text; ctx.textAlign = 'left';
-        ctx.fillText(b.fam, padL + 20, y + sc.step * 0.5 + 4);
-        ctx.textAlign = 'right'; ctx.fillText(b.vText, vRight, y + sc.step * 0.5 + 4);
-        ctx.fillStyle = pal.dim; ctx.fillText(b.sText, sRight, y + sc.step * 0.5 + 4);
+    const i1 = Math.min(items.length - 1, Math.ceil((sc.scroll + sc.w - sc.pad) / sc.step) + 1);
+    const inset = (sc.step - AA.barW) / 2;
+    for (let i = i0; i <= i1; i++) {  // the column under the pointer (or the legend's spotlight), behind everything
+      const b = items[i];
+      if (b.slug === bs.hovered || (ringed && b.model === ringed)) { ctx.fillStyle = AA.hover; ctx.fillRect(sc.pad + i * sc.step - sc.scroll, 0, sc.step, sc.h); }
+    }
+    ctx.strokeStyle = AA.grid; ctx.lineWidth = AA.gridW; ctx.setLineDash(AA.dash);
+    for (const pn of sc.panels) for (let j = 0; j <= 4; j++) {
+      const y = sc.h - pn.base - pn.span * j / 4;
+      ctx.beginPath(); ctx.moveTo(Math.max(0, AA.gridL - sc.scroll), y); ctx.lineTo(sc.w - AA.right, y); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.textBaseline = 'alphabetic';
+    sc.panels.forEach((pn, k) => {
+      const by = sc.h - pn.base - pn.span - (k === npan - 1 ? AA.capTop : AA.capMid);
+      let x = 36;
+      ctx.textAlign = 'left';
+      if (pn.title) {
+        ctx.font = `${AA.titleFs}px ${AA.fam}`; ctx.fillStyle = AA.ink; ctx.fillText(pn.title, x, by); x += ctx.measureText(pn.title).width + 14;
+        if (pn.note) { ctx.font = `${AA.noteFs}px ${AA.fam}`; ctx.fillStyle = AA.dim; ctx.fillText(pn.note, x, by); x += ctx.measureText(pn.note).width + 34; }
       }
+      if (k === 0 && sc.legend) {
+        const lx = pn.title ? x + 20 : 36;
+        ctx.drawImage(makeSwatchSprite(dpr).canvas, lx, by - 18.7, 29, 21);
+        ctx.font = `${AA.titleFs}px ${AA.fam}`; ctx.fillStyle = AA.ink; ctx.fillText('No publicly available API', lx + 44, by);
+      }
+    });
+    for (let i = i0; i <= i1; i++) {
+      const b = items[i], hue = hueOf(b.hue), css = b.hue, x = sc.pad + i * sc.step - sc.scroll;
+      const alpha = keeps && !keeps(b) ? 0.18 : (ringed && b.model !== ringed ? 0.6 : 1);
+      ctx.globalAlpha = alpha;
+      sc.panels.forEach((pn, k) => {
+        const v = b.v[k];
+        if (!v?.ok) return;
+        const h = Math.max(2, v.p * pn.span), y = sc.h - pn.base - h, bx = x + inset, bw = v.loc ? (AA.barW - 2) / 2 : AA.barW;
+        ctx.save();
+        ctx.beginPath(); ctx.roundRect(bx, y, bw, h, [AA.radius, AA.radius, 0, 0]); ctx.clip();
+        ctx.fillStyle = css; ctx.fillRect(bx, y, bw, h);
+        if (b.noApi) {
+          ctx.fillStyle = `rgb(${hue.light.map(c => Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055))).join(',')})`;
+          for (let cj = 0; cj * AA.cell < h; cj++) for (let ci = 0; ci * AA.cell - AA.cellPhase < bw; ci++) if ((ci + cj) & 1) ctx.fillRect(bx - AA.cellPhase + ci * AA.cell, y + cj * AA.cell, AA.cell, AA.cell);
+        }
+        if (v.clip) {  // a bar past the end of the scale fades out at its top
+          const gr = ctx.createLinearGradient(0, y, 0, y + Math.min(h, 90));
+          gr.addColorStop(0, 'rgba(255,255,255,0.96)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+          ctx.fillStyle = gr; ctx.fillRect(bx, y, bw, Math.min(h, 90));
+        }
+        ctx.restore();
+        ctx.textAlign = 'center';
+        const ink = hue.ink[0] ? '#fff' : '#000';
+        if (!v.loc && !v.clip && h >= 34) {
+          ctx.font = fitFont(400, AA.valFs, 11, v.text, AA.barW - 4); ctx.fillStyle = ink; ctx.fillText(v.text, bx + bw / 2, y + h / 2 + 7.5);
+        } else {
+          ctx.font = fitFont(400, v.loc ? 13 : AA.valFs, 10, v.text, bw + 4); ctx.fillStyle = AA.ink; ctx.fillText(v.text, bx + bw / 2, y - 7);
+        }
+        if (v.loc) {
+          const hl = Math.max(2, v.loc.p * pn.span), lx = bx + bw + 2;
+          ctx.fillStyle = AA.accent; ctx.globalAlpha = alpha * 0.16; ctx.fillRect(lx, sc.h - pn.base - hl, bw, hl);
+          ctx.globalAlpha = alpha; ctx.strokeStyle = AA.accent; ctx.lineWidth = 1.2; ctx.strokeRect(lx + 0.5, sc.h - pn.base - hl + 0.5, bw - 1, hl - 1);
+          ctx.font = fitFont(400, 13, 10, v.loc.text, bw + 4); ctx.fillStyle = AA.accent; ctx.fillText(v.loc.text, lx + bw / 2, sc.h - pn.base - hl - 7);
+        }
+        if (b.front && k === 0) { ctx.font = `11px ${AA.fam}`; ctx.fillStyle = AA.accent; ctx.fillText('◆', x + sc.step / 2, y - (!v.loc && !v.clip && h >= 34 ? 14 : 34) + 8); }
+        if (b.pinned && k === 0) { ctx.strokeStyle = AA.ink; ctx.lineWidth = 2; ctx.strokeRect(bx - 1, y - 1, bw + 2, h + 2); }
+      });
+      const sp = makeLabelSprite(b, dpr);
+      ctx.drawImage(sp.canvas, x + sc.step / 2 + sp.ox, sc.h - sc.panels[0].base + sp.oy, sp.cw, sp.ch);
     }
     ctx.globalAlpha = 1;
     bs.dirty = false; bs.busy = false;
@@ -3374,37 +3373,10 @@ const Paint = (() => {
       return { scene, run };
     },
     mountBars(canvas, scene, prevScene = null) {
-      const itemsMap = new Map(), ghosts = [];
-      let moving = false;
-      if (prevScene && prevScene.items?.length && scene.items?.length && prevScene.vert === scene.vert) {
-        const oldMap = new Map();
-        for (const b of prevScene.items) oldMap.set(b.slug, { b, st: evalBarState(b, null, 10, prevScene) });
-        const newSlugs = new Set(scene.items.map(b => b.slug));
-        for (const b of scene.items) {
-          const hit = oldMap.get(b.slug);
-          if (!hit) { itemsMap.set(b.slug, { sPos: null, sH: null, sH2: null, sLbl: null, sB2: null, alpha: 1, born: true }); moving = true; continue; }
-          const cur = hit.st, targetPos = b.i * scene.step;
-          const targetH = scene.vert ? Math.max(3, b.p * scene.span) : Math.max(3, b.p * scene.rowW);
-          const targetH2 = b.priced ? Math.max(2, b.q * scene.span2) : 0;
-          const sPos = spNew(cur.pos, targetPos, 0, W_POS), sH = spBNew(cur.h, targetH, 0);
-          const sH2 = (b.priced || hit.b.priced) ? spBNew(cur.h2, targetH2, 0) : null;
-          const sLbl = spNew(cur.lbl, scene.label, 0, W_POS), sB2 = spNew(cur.b2, scene.base2, 0, W_POS);
-          if (sPos || sH || sH2 || sLbl || sB2) moving = true;
-          itemsMap.set(b.slug, { sPos, sH, sH2, sLbl, sB2, alpha: 1, born: false });
-        }
-        const viewSpan = prevScene.vert ? prevScene.w : prevScene.h;
-        const visLo = prevScene.scroll - prevScene.step * 2, visHi = prevScene.scroll + viewSpan + prevScene.step * 2;
-        for (const b of prevScene.items) {
-          if (newSlugs.has(b.slug)) continue;
-          const cur = oldMap.get(b.slug).st;
-          if (cur.pos + prevScene.step < visLo || cur.pos > visHi) continue;
-          ghosts.push({ b, pos: cur.pos, h: cur.h, h2: cur.h2, lbl: cur.lbl, b2: cur.b2, col: prevScene.col, step: prevScene.step, rowW: prevScene.rowW, pad: prevScene.pad, vert: prevScene.vert, alpha: 1, age0: 0 });
-          moving = true;
-        }
-      } else {
-        for (const b of scene.items) itemsMap.set(b.slug, { sPos: null, sH: null, sH2: null, sLbl: null, sB2: null, alpha: 1, born: false });
-      }
-      const bs = { canvas, scene, items: itemsMap, ghosts, moving, t0: 0, last: 0, propLast: 0, hovered: null, dirty: true, busy: moving };
+      let carried = null;
+      if (prevScene && prevScene.items?.length && scene.items?.length) carried = carryBars(prevScene, null, 10, scene, null);
+      const items = carried?.items ?? new Map(scene.items.map(b => [b.slug, { s: null, alpha: 1, born: false }])), moving = !!carried?.moving;
+      const bs = { canvas, scene, items, ghosts: carried?.ghosts ?? [], moving, t0: 0, last: 0, propLast: 0, hovered: null, dirty: true, busy: moving };
       barScenes.set(canvas, bs);
       return bs;
     },
@@ -3430,5 +3402,5 @@ const Paint = (() => {
     },
   };
 
-  return { mount, mountBars, scrollBars, hoverBar, barAt, places, glide, hot, lit, preview, refresh, timing, stats, trace, ease, frameMs: () => frameMs, studio };
+  return { mount, mountBars, scrollBars, hoverBar, barAt, AA, places, glide, hot, lit, preview, refresh, timing, stats, trace, ease, frameMs: () => frameMs, studio };
 })();

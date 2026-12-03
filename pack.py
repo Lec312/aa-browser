@@ -9,6 +9,7 @@ smallest requests, and that a returning visitor mostly does not need the network
   data.<hash>.js    data.js, priors.js, epoch.js and boards.js: what changes when the crawl finds something new
   code.<hash>.js    chart.js, paint.js, ux.js and app.js: what changes when the site does
   sw.js             a service worker that keeps this build's files, and asks the network only for the page
+  logos/            the labs' logos, copied as they are
 
 A file's name holds its hash, so a name is never reused for different bytes: the browser and the worker may keep
 it for good, and a new build brings new names. --minify shrinks the three with esbuild (needs npx and the network).
@@ -64,6 +65,8 @@ def pack(out, shrink):
     page = re.sub(r'\s*<script src="[^"]+"></script>', '', page)
     page = page.replace('</html>', "<script>addEventListener('load', () => navigator.serviceWorker?.register('sw.js'))</script>\n</html>")
     (out / 'index.html').write_text(page, encoding='utf-8')
+    if (ROOT / 'logos').is_dir():  # the labs' logos the bars show under each column (logos.js maps a lab to its file)
+        shutil.copytree(ROOT / 'logos', out / 'logos', dirs_exist_ok=True)
 
     files = sorted(v for k, v in named.items() if k != 'export')
     version = hashlib.sha256(' '.join(sorted(named.values())).encode()).hexdigest()[:10]  # a new build is a new worker, which keeps the new files
