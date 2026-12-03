@@ -1011,26 +1011,24 @@ function cmpVer(a, b) {
   }
   return 0;
 }
+// Which of two versions of a line is the newer, above zero when a is. The release date decides when both have one: a number can mislead
+// ("Grok 4.20" is a name, from before 4.3 to 4.7), and a lab's numbering is not always in order. Without dates, the version number, then a final
+// release over a preview and a current model over a retired one.
+function newerOf(a, b) {
+  if (a.rel && b.rel && a.rel !== b.rel) return a.rel > b.rel ? 1 : -1;
+  const vc = cmpVer(a.ver, b.ver);
+  return vc || (b.preview - a.preview) || (b.old - a.old);
+}
 function latestOnly(list) {
   const best = new Map();
   for (const r of list) {
     const info = lineageOf(r), cur = best.get(info.key);
-    if (!cur) { best.set(info.key, info); continue; }
-    const vc = cmpVer(info.ver, cur.ver);
-    const newer = vc > 0
-      || (vc === 0 && ((info.rel && cur.rel && info.rel > cur.rel)
-        || (info.rel === cur.rel && ((cur.preview && !info.preview) || (cur.old && !info.old)))));
-    if (newer) best.set(info.key, info);
+    if (!cur || newerOf(info, cur) > 0) best.set(info.key, info);
   }
   return list.filter(r => {
     if (S.pins.includes(r.slug) || Object.hasOwn(S.compare, r.model)) return true;
     const info = lineageOf(r), top = best.get(info.key);
-    if (!top || info === top) return true;
-    const vc = cmpVer(info.ver, top.ver);
-    if (vc < 0) return false;
-    if (vc === 0 && top.rel && info.rel && info.rel < top.rel) return false;
-    if (vc === 0 && info.rel === top.rel && ((info.preview && !top.preview) || (info.old && !top.old))) return false;
-    return true;
+    return !top || info === top || newerOf(info, top) >= 0;
   });
 }
 
