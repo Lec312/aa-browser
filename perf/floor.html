@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><body style="margin:0">
+<canvas id=c width=1905 height=789 style="width:1905px;height:789px;display:block"></canvas>
+<script>
+const o = JSON.parse(decodeURIComponent(location.hash.slice(1)) || '{}');
+const c = document.getElementById('c');
+const gl = c.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: !!o.pdb, powerPreference: 'high-performance', desynchronized: !!o.desync });
+let n = 0;
+const f = t => { gl.clearColor((n % 10) / 10, 0.5, 0.5, 1); gl.clear(gl.COLOR_BUFFER_BIT); n++; if (n < o.frames) requestAnimationFrame(f); else window.done = true; };
+requestAnimationFrame(f);
+</script>

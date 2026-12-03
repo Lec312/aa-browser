@@ -8,7 +8,7 @@ import numpy as np
 args = [a for a in sys.argv[1:] if not a.startswith('--')]
 flags = {a for a in sys.argv[1:] if a.startswith('--')}
 rows = [json.loads(l) for f in args for l in open(f, encoding='utf-8') if l.strip()]
-rows = [r for r in rows if 'error' not in r and r.get('cpu')]
+rows = [r for r in rows if 'error' not in r and r.get('cpu') and not any('PAGEERR' in str(e) for e in r.get('errors', []))]  # a run that failed to load (a server hiccup) says nothing about the page
 groups = collections.OrderedDict()
 for r in rows:
     groups.setdefault((r['scenario'], r['vp'], r.get('dpr', 1), r['gpu_mode']), collections.OrderedDict()).setdefault(r['build'], []).append(r)

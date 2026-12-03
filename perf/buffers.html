@@ -1,0 +1,82 @@
+<!doctype html><meta charset="utf-8"><title>buffers</title>
+<body style="margin:0"><canvas id="c" style="display:block"></canvas>
+<script>
+// The multi-slice blur's buffer traffic in isolation. Each slice draws three instanced batches (rects, sprites, lines) whose instance data is
+// uploaded first, as the painter does, and is then added into an accumulator. Frame GPU time by timer query, for ways to feed the batches:
+//   same   every slice rewrites the same three buffers with bufferSubData (what the painter does)
+//   orphan every slice orphans each buffer (bufferData with null) and writes it
+//   once   one bufferSubData per buffer per frame with all slices' data, each slice drawing from its own offset
+//   ring   a separate buffer per slice and batch, each written once per frame
+const o = JSON.parse(decodeURIComponent(location.hash.slice(1)) || '{}');
+const W = o.w || 1905, H = o.h || 789, dpr = o.dpr || 1;
+const c = document.getElementById('c');
+c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); c.style.width = W + 'px'; c.style.height = H + 'px';
+const cv = c;
+const gl = cv.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+gl.getExtension('EXT_color_buffer_float');
+const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+const prog = (v, f) => { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, v)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, f)); gl.linkProgram(p); return p; };
+const FULL = `#version 300 es
+void main(){ vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); gl_Position = vec4(p * 2.0 - 1.0, 0, 1); }`;
+const INST = `#version 300 es
+layout(location=0) in vec4 a; layout(location=1) in vec4 b; layout(location=2) in vec4 c; layout(location=3) in vec4 d; layout(location=4) in vec4 e;
+out vec4 v; void main(){ vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); gl_Position = vec4((a.xy + p * a.zw) * 2.0 - 1.0, 0, 1); v = b + c + d + e; }`;
+const FILL = `#version 300 es
+precision highp float; in vec4 v; out vec4 o; void main(){ o = vec4(0.2, 0.3, 0.4, 1.0) * 0.5 + v * 0.0; }`;
+const ADD = `#version 300 es
+precision highp float; uniform sampler2D t; out vec4 o; void main(){ o = texelFetch(t, ivec2(gl_FragCoord.xy), 0); }`;
+const RES = `#version 300 es
+precision highp float; uniform sampler2D t; uniform float k; out vec4 o; void main(){ o = vec4(pow(texelFetch(t, ivec2(gl_FragCoord.xy), 0).rgb * k, vec3(1.0 / 2.2)), 1.0); }`;
+const pI = prog(INST, FILL), pA = prog(FULL, ADD), pR = prog(FULL, RES);
+const target = () => { const t = gl.createTexture(), f = gl.createFramebuffer(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, cv.width, cv.height, 0, gl.RGBA, gl.HALF_FLOAT, null); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); return { t, f }; };
+const slice = target(), accum = target();
+const empty = gl.createVertexArray();
+const BATCHES = [90, 130, 15], FLOATS = 20;  // rects, sprites, lines: instances per slice (as a glide frame has them), floats per instance
+const maxS = 16;
+const data = BATCHES.map(n => { const a = new Float32Array(n * FLOATS * maxS); for (let i = 0; i < a.length; i += FLOATS) { a[i] = 0.01 + ((i / FLOATS) % 30) * 0.03; a[i + 1] = 0.1; a[i + 2] = 0.02; a[i + 3] = 0.3; } return a; });
+function setup(nbuf) {  // nbuf buffers per batch, each with a VAO
+  return BATCHES.map(() => Array.from({ length: nbuf }, () => { const vao = gl.createVertexArray(), buf = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, BATCHES[0] * FLOATS * 4 * maxS * 2, gl.STREAM_DRAW); return { vao, buf }; }));
+}
+const attrib = (buf, byteOffset) => { gl.bindBuffer(gl.ARRAY_BUFFER, buf); for (let k = 0; k < 5; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, FLOATS * 4, byteOffset + k * 16); gl.vertexAttribDivisor(k, 1); } };
+function frame(S, mode, bufs) {
+  gl.disable(gl.SCISSOR_TEST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, accum.f); gl.viewport(0, 0, cv.width, cv.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  if (mode === 'once') for (let b = 0; b < BATCHES.length; b++) { gl.bindBuffer(gl.ARRAY_BUFFER, bufs[b][0].buf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, data[b].subarray(0, BATCHES[b] * FLOATS * S)); }
+  for (let s = 0; s < S; s++) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, slice.f); gl.clearColor(0.9, 0.9, 0.9, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.useProgram(pI);
+    for (let b = 0; b < BATCHES.length; b++) {
+      const n = BATCHES[b], bytes = n * FLOATS * 4, set = mode === 'ring' ? bufs[b][s] : bufs[b][0];
+      gl.bindVertexArray(set.vao);
+      if (mode === 'once') attrib(set.buf, s * bytes);
+      else {
+        gl.bindBuffer(gl.ARRAY_BUFFER, set.buf);
+        if (mode === 'orphan') gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STREAM_DRAW);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, data[b].subarray(s * n * FLOATS, (s + 1) * n * FLOATS));
+        attrib(set.buf, 0);
+      }
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, accum.f); gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(pA); gl.bindVertexArray(empty); gl.bindTexture(gl.TEXTURE_2D, slice.t); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.BLEND);
+  gl.useProgram(pR); gl.bindVertexArray(empty); gl.bindTexture(gl.TEXTURE_2D, accum.t); gl.uniform1f(gl.getUniformLocation(pR, 'k'), 1 / S); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+const raf = () => new Promise(r => requestAnimationFrame(r));
+window.run = async (S, mode, frames = 150) => {
+  const bufs = setup(mode === 'ring' ? maxS : 1);
+  const recs = [];
+  for (let f = 0; f < frames; f++) {
+    await raf();
+    const q = gl.createQuery(); gl.beginQuery(0x88BF, q);
+    const t0 = performance.now(); frame(S, mode, bufs); const cpu = performance.now() - t0;
+    queueMicrotask(() => gl.endQuery(0x88BF));
+    recs.push({ q, cpu });
+  }
+  for (let i = 0; i < 30; i++) await raf();
+  const g = recs.map(r => gl.getQueryParameter(r.q, gl.QUERY_RESULT_AVAILABLE) ? gl.getQueryParameter(r.q, gl.QUERY_RESULT) / 1e6 : NaN).filter(Number.isFinite).slice(10).sort((a, b) => a - b);
+  const cpu = recs.map(r => r.cpu).slice(10).sort((a, b) => a - b);
+  return { S, mode, gpu_med: g[g.length >> 1], gpu_p95: g[Math.floor(g.length * 0.95)], cpu_med: cpu[cpu.length >> 1] };
+};
+</script>
