@@ -2992,6 +2992,14 @@ const Paint = (() => {
     }
     return e;
   }
+  // The figure a bar prints for its value: in the bar when there is room for it, else over the bar (fitted to a paired bar's half of the column)
+  function valueFigure(v, roomy, dpr) {
+    if (roomy) return figureOf(v, 0, v.text, AA.valFs, 11, AA.barW - 4, dpr);
+    const bw = v.loc ? (AA.barW - 2) / 2 : AA.barW;
+    return figureOf(v, 1, v.text, v.loc ? 13 : AA.valFs, 10, bw + (v.loc ? 8 : 4), dpr);
+  }
+  const localFigure = (loc, dpr) => figureOf(loc, 2, loc.text, 13, 10, (AA.barW - 2) / 2 + 8, dpr);  // the Local bar's, over it
+
   function wordOf(owner, slot, font, text, dpr) {  // a fixed word (a caption) in a font, as a sprite
     const list = owner._words ??= [];
     let e = list[slot];
@@ -3003,6 +3011,42 @@ const Paint = (() => {
     let c = b._lab;
     if (!c || c.dpr !== dpr || c.ok !== ok || c.sp.gen !== spriteGen) c = b._lab = { dpr, ok, sp: makeLabelSprite(b, dpr) };
     return c.sp;
+  }
+
+  // The sprites of a list of bars, made while the page is quiet, nearest the middle of the view first (as `warm` does for a chart): a column's
+  // label and figures then exist before the pan that brings it in, and none is made in the frame that shows it. They are made on the processor
+  // and the atlas is left alone. A limit on how many there are, and on their pixels, keeps a dense screen from holding a hundred megabytes of them.
+  const WARM_SPRITES = 1100, WARM_PIXELS = 24e6;
+  function warmBars(canvas, bs) {
+    const sc = bs.scene, items = sc.items, dpr = devicePixelRatio || 1, gen = spriteGen;
+    if (!items.length) return;
+    const mid = Math.min(items.length - 1, Math.max(0, Math.round((sc.scroll + sc.w / 2 - sc.pad) / sc.step)));
+    const order = [];
+    for (let d = 0; d <= items.length && order.length < items.length; d++) {
+      if (mid + d < items.length) order.push(mid + d);
+      if (d && mid - d >= 0) order.push(mid - d);
+    }
+    let at = 0, pixels = 0;
+    const area = sp => sp.canvas.width * sp.canvas.height;
+    const step = deadline => {
+      if (barScenes.get(canvas) !== bs || spriteGen !== gen || (devicePixelRatio || 1) !== dpr) return;  // another list, palette or density: not this one's to finish
+      for (let done = 0; at < order.length; done++) {
+        if (done >= 2 && deadline && deadline.timeRemaining() < 2) break;
+        if (sprites.size > WARM_SPRITES || pixels > WARM_PIXELS) return;
+        const b = items[order[at++]];
+        if (b.logo && !logoCache.get(b.logo)?.ok) logoOf(b.logo);  // its file is on the way: the sprite is made when it is here
+        else pixels += area(labelOf(b, dpr));
+        for (let k = 0; k < sc.panels.length; k++) {
+          const v = b.v[k];
+          if (!v?.ok || !v.text) continue;
+          const roomy = !v.loc && !v.clip && barTargets(b, sc)[keyOf(HK, 'H', k)] >= 34;  // where it stands still, as paint decides it
+          pixels += area(valueFigure(v, roomy, dpr).sp);
+          if (v.loc?.text) pixels += area(localFigure(v.loc, dpr).sp);
+        }
+      }
+      if (at < order.length) later(step);
+    };
+    later(step);
   }
 
   function paintBarsGL(canvas, bs, now, ov = null) {
@@ -3227,10 +3271,10 @@ const Paint = (() => {
           const roomy = !loc && !v.clip && h0 >= 34 && h1 >= 34;
           if (v.text) {
             if (roomy) {
-              const fg = figureOf(v, 0, v.text, AA.valFs, 11, AA.barW - 4, dpr);
+              const fg = valueFigure(v, true, dpr);
               spc = pushSp(spc, fg.sp, cx0, by0 + h0 / 2 + fg.fs * 0.358, cx1, by1 + h1 / 2 + fg.fs * 0.358, 'center', hue.ink, a0, a1, stillK);
             } else {
-              const fg = figureOf(v, 1, v.text, loc ? 13 : AA.valFs, 10, bw + (loc ? 8 : 4), dpr);
+              const fg = valueFigure(v, false, dpr);
               spc = pushSp(spc, fg.sp, bx0 + bw / 2, by0 - 7, bx1 + bw / 2, by1 - 7, 'center', inkL, a0, a1, stillK);
             }
           }
@@ -3239,7 +3283,7 @@ const Paint = (() => {
             const lx0 = bx0 + bw + 2, lx1 = bx1 + bw + 2, ly0 = sc.h - base0 - hl0 + rise0, ly1 = sc.h - base1 - hl1 + rise1;
             rc = pushRect(st, rc, lx0, ly0, bw, hl0, lx1, ly1, bw, hl1, accL, 0.16, accL, 0.95, a0, a1, 2, 4 | 32);
             if (loc.text) {
-              const fg = figureOf(loc, 2, loc.text, 13, 10, bw + 8, dpr);
+              const fg = localFigure(loc, dpr);
               spc = pushSp(spc, fg.sp, lx0 + bw / 2, ly0 - 7, lx1 + bw / 2, ly1 - 7, 'center', accL, a0, a1, stillK);
             }
           }
@@ -3378,6 +3422,7 @@ const Paint = (() => {
       if (!bs.dirty && !bs.busy) continue;
       if (canvas._gl) paintBarsGL(canvas, bs, now); else paintBars2D(canvas, bs, now);
       again ||= bs.busy;
+      if (canvas._gl && !bs.busy && !bs.moving && !bs.warmed) { bs.warmed = true; warmBars(canvas, bs); }
     }
     for (const big of [true, false]) for (const [canvas, scene] of scenes) {
       if (canvas._studio) continue;
