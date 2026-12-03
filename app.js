@@ -85,6 +85,17 @@ for (const r of ecis) if (!models.has(r.model)) models.set(r.model, [r]);  // th
 const labOf = model => models.get(model)[0].creator;
 const labModels = Map.groupBy(models.keys(), labOf);  // each lab's models, best first
 
+// Where a lab is based, for the Geo buttons: US, EU (Europe: the EU, the UK and Switzerland), CN, KR, or Other (Canada, Israel, India, the Gulf and the rest)
+const GEO = [['US', 'the United States'], ['EU', 'Europe (the EU, the UK and Switzerland)'], ['CN', 'China'], ['KR', 'South Korea'], ['Other', 'anywhere else']];
+const LAB_GEO = Object.fromEntries(Object.entries({
+  US: 'OpenAI|Google|Anthropic|SpaceXAI|Meta|NVIDIA|Amazon|IBM|Liquid AI|Allen Institute for AI|Nous Research|Thinking Machines|Perplexity|Microsoft|Microsoft Research|Inception|ServiceNow|Reka AI|Reflection|Databricks|Prime Intellect|Snowflake|Arcee AI|Deep Cogito|Hugging Face|MosaicML|Salesforce|Cerebras Systems',
+  CN: 'Alibaba|DeepSeek|Z AI|InclusionAI|Kimi|Xiaomi|MiniMax|StepFun|China Mobile|Tencent|OpenBMB|Baidu|Nanbeige|AI9Stars|ByteDance|ByteDance Seed|LongCat|KwaiKAT|Joy Future Academy|Nex AGI|OpenChat|Baichuan|01.AI',
+  EU: 'Mistral|Multiverse Computing|Swiss AI Initiative|Stability AI',
+  KR: 'Upstage|LG AI Research|Korea Telecom|Motif Technologies|Trillion Labs|SK Telecom|Naver',
+}).flatMap(([geo, labs]) => labs.split('|').map(lab => [lab, geo])));
+const COUNTRY_GEO = { 'United States of America': 'US', China: 'CN', 'South Korea': 'KR', France: 'EU', Germany: 'EU', 'United Kingdom': 'EU', Switzerland: 'EU', Spain: 'EU', Italy: 'EU', Netherlands: 'EU', Sweden: 'EU', Finland: 'EU' };
+const geoOf = r => LAB_GEO[r.creator] ?? COUNTRY_GEO[r.country] ?? 'Other';  // a lab by name, else the country Epoch gives its model
+
 // A chart or a table sorted by one of Epoch's figures lists Epoch's models; every other lists AA's.
 const onEpoch = (...keys) => keys.some(k => COL.get(k)?.epoch);
 const poolOf = (...keys) => onEpoch(...keys) ? ecis : rows;
@@ -304,6 +315,8 @@ const DEFAULT = {
   vert: false,  // the bars stand up, left to right, instead of lying in a list (only with bars)
   priceBars: 'x',  // standing bars: a second set over them in the same column: 'x' follows the horizontal metric, or a fixed 'sub_cost', 'cost' or 'speed'; '' for none
   bars3: 'time',  // and a third set over that (one that is not already shown): 'time', 'cost', 'sub_cost' or 'speed'; '' for none
+  topN: 0,  // standing bars: only the best this many (a pinned model stays), or 0 for every model
+  geo: [],  // only the labs based in these places (US, EU, CN, KR, Other), or every lab when none is picked
   tx: ['sub_cost', 'cost', 'time', 'speed', 'price_in', 'price_out', 'out_tokens', 'ctx', 'openness', 'params'], ty: ['ii'],
   cols: ['ii', 'eci', 'sub_cost', 'cost', 'sub_x', 'plan', 'time', 'speed', 'price_in', 'price_out', 'ctx', 'hle_d', 'tb41', 'gdpval'],
   sort: 'ii', dir: -1,
@@ -351,6 +364,8 @@ function clean(saved) {  // links and storage are untrusted: keep only values sh
   if (!['graphs', 'table', 'compare'].includes(s.view)) s.view = DEFAULT.view;
   if (!['', 'x', 'sub_cost', 'cost', 'speed'].includes(s.priceBars)) s.priceBars = DEFAULT.priceBars;
   if (!['', 'time', 'cost', 'sub_cost', 'speed'].includes(s.bars3)) s.bars3 = DEFAULT.bars3;
+  if (![0, 10, 25, 50].includes(s.topN)) s.topN = DEFAULT.topN;
+  s.geo = GEO.map(g => g[0]).filter(g => s.geo.includes(g));
   if (s.bars) s.vert = true;  // links and saved views from when bars could also lie in a list: they stand up now
   s.tab = MOVED[s.tab] ?? s.tab;  // a link or saved view made under an older name for the category
   if (![...SPECIAL, 'pairs', ...tabs].includes(s.tab)) s.tab = DEFAULT.tab;
@@ -1022,7 +1037,7 @@ function latestOnly(list) {
 let dataVersion = 0;  // bumped each time applyPlans rewrites the rows
 const matched = new Map();  // pool -> { key, [slotKey]: the answer }
 function matches(anyModel = false, pool = rows, keepOlder = false) {  // `anyModel` ignores which models and labs are hidden
-  const key = JSON.stringify([dataVersion, S.q, S.open, S.reasoning, S.latest, S.retired, S.priced, S.apiOnly, S.mine, S.plans, S.tier, S.pinnedOnly, S.pins, S.ranges, S.labs, S.labsOnly, S.hidden]);
+  const key = JSON.stringify([dataVersion, S.q, S.open, S.reasoning, S.geo, S.latest, S.retired, S.priced, S.apiOnly, S.mine, S.plans, S.tier, S.pinnedOnly, S.pins, S.ranges, S.labs, S.labsOnly, S.hidden]);
   let slot = matched.get(pool);
   if (slot?.key !== key) matched.set(pool, slot = { key });
   const sk = `${anyModel ? 1 : 0}:${keepOlder ? 1 : 0}`;
@@ -1039,6 +1054,7 @@ function findMatches(anyModel, pool, keepOlder = false) {
     const text = any.length ? searchText.get(r) ?? searchText.set(r, `${r.name} ${r.creator} ${r.plan ?? ''}`.toLowerCase()).get(r) : '';
     return (!any.length || any.some(words => words.every(w => text.includes(w))))
       && (!S.open || r.open === (S.open === '1'))
+      && (!S.geo.length || S.geo.includes(geoOf(r)))
       && (!S.reasoning || r.reasoning === undefined || r.reasoning === (S.reasoning === '1'))  // Epoch does not say
       && (S.retired || !r.old)
       && (anyModel || modelShown(r.model))
@@ -1081,7 +1097,7 @@ const number = (r, k) => reader(k)(r);
 // Each part of a render reads only some of the state, so it is worked again only when that has changed. Its signature
 // is the part of S it can depend on, written out; S is changed in place in places, so a signature is the safe way to know.
 const read = keys => JSON.stringify(keys.map(k => S[k]));
-const FILTERS = ['q', 'open', 'reasoning', 'latest', 'retired', 'priced', 'apiOnly', 'mine', 'plans', 'tier', 'pinnedOnly', 'pins', 'ranges', 'labs', 'labsOnly', 'hidden'];
+const FILTERS = ['q', 'open', 'reasoning', 'geo', 'latest', 'retired', 'priced', 'apiOnly', 'mine', 'plans', 'tier', 'pinnedOnly', 'pins', 'ranges', 'labs', 'labsOnly', 'hidden'];
 const STAGE = [...FILTERS, 'compare', 'efforts', 'lines', 'view'];  // what decides the rows each chart is drawn from
 const SHOWN = ['xscale', 'yscale', 'trim', 'frontier', 'labels', 'lines'];  // with the zoom, the rest of what the large chart reads
 const LOCAL_SPEED_TWIN = { speed: 'local_tps', sub_tps: 'local_tps', speed_max: 'local_tps', time: 'local_time' };  // speed/time axes overlay Local alongside API/Sub when Local is on (cost axes swap directly)
@@ -1100,7 +1116,7 @@ function takeDims() {  // 0 if no size moved, 2 if the large chart's own did, 1 
 
 // A small chart is drawn again only when what it shows may have changed. Its key is the state that can change
 // it: all of S but what only the large chart, the table or the grid's own layout read, and the chart's size.
-const NOT_IN_SMALL = new Set(['view', 'x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'bars3', 'cols', 'sort', 'dir', 'tab', 'find', 'fam', 'bx', 'ebx', 'own',
+const NOT_IN_SMALL = new Set(['view', 'x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'bars3', 'topN', 'cols', 'sort', 'dir', 'tab', 'find', 'fam', 'bx', 'ebx', 'own',
   'splits', 'allBench', 'tx', 'ty', 'expanded', 'split']);
 const SMALL = Object.keys(DEFAULT).filter(k => !NOT_IN_SMALL.has(k));
 const smallKey = size => JSON.stringify([dataVersion, size, $('app').dataset.sheet, SMALL.map(k => S[k])]);
@@ -1561,14 +1577,22 @@ function makeBarScene(list, front, x, y, { w, availH, h = 0, scroll = 0, sameMod
   };
 }
 
+// The standing bars: the models shown, best first by the vertical metric. The frontier is the best trade-offs among them (so with one effort per model,
+// no other effort sneaks in); Top N then keeps the best few, and a pinned model stays.
+function barList(points, cx, cy, base) {
+  const way = c => c.low || c.f === 'd' ? -1 : 1, twin = !!cx.scale && cx.scale === cy.scale;
+  const shown = points.filter(p => base.has(p.r));
+  const front = new Set(comparing() || twin ? [] : Chart.frontier(shown.filter(p => Number.isFinite(p.x)), way(cx), way(cy)).map(p => p.r));
+  const all = shown.sort((a, b) => (b.y - a.y) * (cy.low ? -1 : 1)), keep = new Set(S.pins);
+  return { front, list: S.topN ? all.filter((p, i) => i < S.topN || keep.has(p.r.slug)) : all };
+}
+
 function drawBars(x, y) {
   const box = $('bars'), cx = COL.get(x), cy = COL.get(y), { every, base } = stage.get(poolOf(x, y));
   const [atX, atY] = [reader(x), reader(y)];
   const points = [];
   for (const r of every) { const py = atY(r); if (Number.isFinite(py)) points.push({ r, x: atX(r), y: py }); }
-  const way = c => c.low || c.f === 'd' ? -1 : 1, twin = !!cx.scale && cx.scale === cy.scale;
-  const front = new Set(comparing() || twin ? [] : Chart.frontier(points.filter(p => Number.isFinite(p.x)), way(cx), way(cy)).map(p => p.r));
-  const list = points.filter(p => base.has(p.r) || front.has(p.r)).sort((a, b) => (b.y - a.y) * (cy.low ? -1 : 1));
+  const { front, list } = barList(points, cx, cy, base);
   box.toggleAttribute('data-vert', true);
   const modeChanged = !wasVert;
   // the bars sit between the two rows of controls, with a line of room for the notes when there are any. Sizes are the page's as last
@@ -2235,7 +2259,7 @@ function have(pool, x, y) {  // how many rows have both values, counted only up 
 }
 // The grid depends on all of S but what only the large chart, the table or the dock's size read. While that and
 // its place are as they were (stepping charts, labels, effort lines, zoom), only the highlight can have changed.
-const NOT_IN_GRID = new Set(['x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'bars3', 'cols', 'sort', 'dir', 'view', 'expanded']);
+const NOT_IN_GRID = new Set(['x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'bars3', 'topN', 'cols', 'sort', 'dir', 'view', 'expanded']);
 let gridKey = '';  // cleared when the window is resized
 let tileAt = new Map(), marked = [];  // `x y` -> the tiles showing that chart, and the ones now marked as the large chart's
 const tileKey = (x, y) => x + '\u0001' + y;
@@ -3345,7 +3369,7 @@ function place(el, at) {  // popovers open under the button that asked for them
   const top = Math.max(8, Math.min(at.bottom + 4, innerHeight - el.offsetHeight - 8));
   Object.assign(el.style, { left: Math.max(8, Math.min(at.left, innerWidth - el.offsetWidth - 8)) + 'px', top: top + 'px', maxHeight: `calc(100dvh - ${top + 8}px)` });
 }
-for (const [id, opener] of [['panel', 'filters'], ['views', 'viewmenu'], ['compare', 'topcompare'], ['help', 'viewmenu'], ['viewpop', 'viewmenu']]) $(id).addEventListener('toggle', e => {
+for (const [id, opener] of [['panel', 'filters'], ['views', 'viewmenu'], ['compare', 'topcompare'], ['help', 'viewmenu'], ['viewpop', 'viewmenu'], ['morepop', 'morebtn']]) $(id).addEventListener('toggle', e => {
   if (e.newState !== 'open') return closePicker();
   if (id === 'views') drawViews();
   if (id === 'panel') { showTab(panelTabNext); panelTabNext = 'models'; $('modelfind').value = ''; drawPanel(); }
@@ -3444,7 +3468,7 @@ function syncLiveUi(note) {
   for (const el of document.querySelectorAll('#livespeedrow [data-act="livespeed"]')) {
     setAttr(el, 'aria-pressed', (el.dataset.id === 'live') === liveSpeedOn);
   }
-  for (const el of document.querySelectorAll('#speedtierrow [data-act="speedtier"]')) {
+  for (const el of document.querySelectorAll('[data-act="speedtier"]')) {
     setAttr(el, 'aria-pressed', el.dataset.id === speedTier);
   }
   setText($('livespeedstat'), note ?? (liveSpeedOn ? (liveOr.size ? `· ${liveOr.size} live` : '· live') : ''));
@@ -3594,6 +3618,11 @@ const ACTIONS = {  // returning false means nothing changed yet
     S.zoom = null;
   },
   toggle: el => { S[el.dataset.id] = !S[el.dataset.id]; },
+  effort: el => { Object.assign(S, el.dataset.id === 'best' ? { lines: false, efforts: false } : { lines: true }); },  // the best effort of each model, or every effort level
+  versions: el => { S.latest = el.dataset.id === 'latest'; },
+  weights: el => { S.open = el.dataset.id; },  // '1' open, '' either, '0' closed
+  geo: el => { S.geo = S.geo.includes(el.dataset.id) ? S.geo.filter(g => g !== el.dataset.id) : [...S.geo, el.dataset.id]; },
+  topn: el => { S.topN = Number(el.dataset.id); },
   basis: el => {  // Sub | Both | API: which prices are shown
     const id = el.dataset.id;
     if (basisOf() === id) return false;
@@ -3668,7 +3697,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   tier: el => { const tier = +el.dataset.id; if (S.tier === tier) return false; S.tier = tier; S.plans = {}; applyPlans(); },  // a price puts every lab on its plan near it, over any pick of its own
   nexttier: () => { S.tier = nextTier(); S.plans = {}; applyPlans(); },  // the button on the page: Top, $20, $100, $200, and round again
   rmrange: el => { delete S.ranges[el.dataset.id]; },
-  reset: () => { for (const k of ['q', 'open', 'reasoning', 'latest', 'retired', 'efforts', 'priced', 'apiOnly', 'mine', 'pinnedOnly', 'labs', 'labsOnly', 'hidden', 'ranges']) S[k] = structuredClone(DEFAULT[k]); },
+  reset: () => { for (const k of ['q', 'open', 'reasoning', 'geo', 'latest', 'retired', 'efforts', 'priced', 'apiOnly', 'mine', 'pinnedOnly', 'labs', 'labsOnly', 'hidden', 'ranges']) S[k] = structuredClone(DEFAULT[k]); },
   resetall: () => { S = clean(null); applyPlans(); },
   csv: () => (downloadCsv(), UX.toast('Downloaded aa-models.csv'), false),
   share: () => (Promise.resolve().then(() => navigator.clipboard.writeText(location.href)).then(() => drawViews('Link copied.'), () => drawViews('Copy it from the address bar.')), false),
@@ -3823,7 +3852,7 @@ document.addEventListener('keydown', e => {
 // Whatever has just changed flashes, so the eye finds it; the first drawing is quiet. What it adds to the page
 // (a flash, the strip following the chart) is done at the start of the next frame, with the rest of what the frame draws.
 let before = null, beforeText = '';
-const WATCHED = ['compare', 'labs', 'labsOnly', 'hidden', 'trim', 'x', 'y', 'xscale', 'yscale', 'tier', 'priced', 'apiOnly', 'bars', 'vert', 'priceBars', 'bars3', 'pins', 'tab', 'tx', 'ty', 'cols', 'sort', 'dir'];
+const WATCHED = ['compare', 'labs', 'labsOnly', 'hidden', 'trim', 'x', 'y', 'xscale', 'yscale', 'tier', 'priced', 'apiOnly', 'bars', 'vert', 'priceBars', 'bars3', 'topN', 'geo', 'pins', 'tab', 'tx', 'ty', 'cols', 'sort', 'dir'];
 let afterwards = new Set(), afterFrame = 0;  // a function asked for twice in a frame is run once
 const later = run => { afterwards.add(run); afterFrame ||= requestAnimationFrame(() => { const todo = afterwards; afterwards = new Set(); afterFrame = 0; todo.forEach(f => f()); }); };
 function announce(count) {
@@ -3875,8 +3904,43 @@ function announce(count) {
 const measure = (name, start, detail) => performance.measure(name, { start, detail });
 // the toggles, the chart type and the cost choice show the state; only a change to it, or to the buttons themselves, rewrites them
 let menuKey = '';
+// the settings row: what is lit, and which groups suit this chart
+function syncHud() {
+  const best = !S.lines && !S.efforts, graphs = S.view !== 'table', bars = S.bars && S.vert;
+  for (const el of document.querySelectorAll('#effseg .b')) setAttr(el, 'aria-pressed', (el.dataset.id === 'best') === best);
+  for (const el of document.querySelectorAll('#verseg .b')) setAttr(el, 'aria-pressed', (el.dataset.id === 'latest') === S.latest);
+  for (const el of document.querySelectorAll('#wgtseg .b')) setAttr(el, 'aria-pressed', el.dataset.id === S.open);
+  for (const el of document.querySelectorAll('#geoseg .b')) setAttr(el, 'aria-pressed', S.geo.includes(el.dataset.id));
+  for (const el of document.querySelectorAll('#topnseg .b')) setAttr(el, 'aria-pressed', Number(el.dataset.id) === S.topN);
+  for (const g of document.querySelectorAll('#hudmid [data-show], #morepop [data-show]')) {
+    g.dataset.off = !graphs || g.dataset.show === 'bars' && !bars || g.dataset.show === 'dots' && S.bars ? '1' : '0';
+  }
+  later(fitHud);
+}
+// The row has room for what fits; the rest, lowest priority first, goes under More. A row that wraps is a row too tall, so it is measured by whether the last control dropped a line.
+const HUD_GROUPS = [...document.querySelectorAll('#hudmid > [data-pri]')];
+let hudKey = '';
+function fitHud() {
+  const mid = $('hudmid'), pop = $('morepop'), more = $('moreseg'), hint = $('zoomhint');
+  const key = innerWidth + [...HUD_GROUPS, $('pricebars'), $('bars3')].map(g => (g.hidden ? 'h' : 'v') + (g.dataset.off ?? '')).join('') + hint.hidden;
+  if (key === hudKey) return;
+  hudKey = key;
+  for (const g of HUD_GROUPS) { mid.append(g); g.hidden = g.dataset.off === '1'; }
+  setHidden(more, true);
+  hint.style.display = '';
+  const wrapped = () => $('xgroup').offsetTop > $('kind').offsetTop + 4;
+  if (!wrapped()) return;
+  hint.style.display = 'none';
+  if (!wrapped()) return;
+  setHidden(more, false);
+  for (const g of HUD_GROUPS.filter(g => !g.hidden).sort((a, b) => b.dataset.pri - a.dataset.pri)) {
+    if (!wrapped()) break;
+    pop.prepend(g);
+  }
+  if (!pop.children.length) setHidden(more, true);
+}
 function syncMenu(chosen) {
-  const key = read(['labels', 'trim', 'frontier', 'lines', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'bars3', 'view', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + L.on + L.name + written.get($('subbar'));
+  const key = read(['labels', 'trim', 'frontier', 'lines', 'efforts', 'open', 'retired', 'geo', 'topN', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'bars3', 'view', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + L.on + L.name + written.get($('subbar'));
   if (key === menuKey) return;
   menuKey = key;
   // the plan price button: what every lab is priced on, and what the next click gives
@@ -3903,6 +3967,7 @@ function syncMenu(chosen) {
   const showPriceBars = S.bars && S.vert && S.view !== 'table';
   setHidden($('pricebars'), !showPriceBars);  // the second and third sets of standing bars (when the window has room for them)
   setHidden($('bars3'), !showPriceBars);
+  syncHud();
   for (const el of $('pricebars').children) setAttr(el, 'aria-pressed', el.dataset.id === S.priceBars);
   for (const el of $('bars3').children) setAttr(el, 'aria-pressed', el.dataset.id === S.bars3);
   for (const el of document.querySelectorAll('#costrow [data-act="cost"]')) setAttr(el, 'aria-pressed', el.dataset.id === S.bx);
@@ -4008,7 +4073,7 @@ for (const group of document.querySelectorAll('.slide')) {
 {
   const hint = $('zoomhint'); let ratio = devicePixelRatio;
   if (store.get('aa-zoomed')) hint.hidden = true;
-  addEventListener('resize', () => { if (devicePixelRatio !== ratio) { ratio = devicePixelRatio; store.set('aa-zoomed', true); hint.style.opacity = 0; setTimeout(() => { hint.hidden = true; }, 400); } });
+  addEventListener('resize', () => { later(fitHud); if (devicePixelRatio !== ratio) { ratio = devicePixelRatio; store.set('aa-zoomed', true); hint.style.opacity = 0; setTimeout(() => { hint.hidden = true; }, 400); } });
 }
 setBlur(Number.isFinite(store.get('aa-blur')) ? store.get('aa-blur') : 1);
 setSpeed(Number.isFinite(store.get('aa-speed3')) ? store.get('aa-speed3') : 1);
@@ -4081,9 +4146,7 @@ function buildFrameScene(snap, w, h, margin) {
     if (S.bars) {
       const points = [];
       for (const r of every) { const py = atY(r); if (Number.isFinite(py)) points.push({ r, x: atX(r), y: py }); }
-      const way = c => c.low || c.f === 'd' ? -1 : 1, twin = !!cx.scale && cx.scale === cy.scale;
-      const front = new Set(comparing() || twin ? [] : Chart.frontier(points.filter(p => Number.isFinite(p.x)), way(cx), way(cy)).map(p => p.r));
-      const list = points.filter(p => base.has(p.r) || front.has(p.r)).sort((a, b) => (b.y - a.y) * (cy.low ? -1 : 1));
+      const { front, list } = barList(points, cx, cy, base);
       const { scene } = makeBarScene(list, front, x, y, { w, availH: h, h, scroll: snap.barScroll ?? 0 });
       if (!list.length) scene.empty = 'No model has a value for this metric.';
       const labsShown = [...new Set(list.map(p => p.r.creator))].filter(Boolean).slice(0, 10).map(lab => ({ lab, c: colorOf(lab) }));
