@@ -1464,6 +1464,9 @@ function niceMax(span) {
   for (const m of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (raw <= m * mag * (1 + 1e-9)) return 4 * m * mag;
   return 40 * mag;
 }
+// a row seen with one figure replaced, for `show` to word: the row itself stands behind it (a prototype), so nothing is copied
+// (a row has some three hundred fields, and a swap words one for every model in each further set)
+const withValue = (r, key, val) => { const o = Object.create(r); o[key] = val; return o; };
 const isNoApi = r => r.ii !== undefined && r.price_in === undefined && r.price_out === undefined && r.speed === undefined && r.time === undefined;  // AA's "No publicly available API": scored, with no price, speed or time
 
 // The scene of standing bars for a list of models: `w` wide, in `availH` of room (the scene is `h` tall when asked for, else as tall as
@@ -1544,7 +1547,7 @@ function makeBarScene(list, front, x, y, { w, availH, h = 0, scroll = 0, sameMod
       noApi: isNoApi(r), front: S.frontier && front.has(r), pinned: pins.has(r.slug),
       v: use.map(k => {
         const pn = panels[k], ax = axes[k], val = pn.vals[i], lv = pn.locs[i], ok = Number.isFinite(val);
-        const text = !ok ? '' : pn.key === 'ii' ? String(Math.round(val)) : show(pn.main ? r : { ...r, [pn.textKey(r)]: val }, pn.textKey(r));  // Intelligence in whole points, as AA prints it
+        const text = !ok ? '' : pn.key === 'ii' ? String(Math.round(val)) : show(pn.main ? r : withValue(r, pn.textKey(r), val), pn.textKey(r));  // Intelligence in whole points, as AA prints it
         return { ok, p: ok ? ax.frac(val) : 0, clip: ok && ax.clip(val), text,
           loc: Number.isFinite(lv) ? { p: ax.frac(lv), text: show(r, pn.locKey) } : null };
       }),
