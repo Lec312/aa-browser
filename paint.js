@@ -2824,15 +2824,20 @@ const Paint = (() => {
 
   // ---- the animated numbers of a bar: its column, the height of its bar and of its Local bar in each panel, and each panel's baseline ----
   const isBounce = k => k.charCodeAt(0) === 72 || k.charCodeAt(0) === 76;  // H*, L*: heights spring with a little overshoot
+  const HK = ['H0', 'H1', 'H2'], LK = ['L0', 'L1', 'L2'], BK = ['B0', 'B1', 'B2'];  // a panel's keys, made once
+  const keyOf = (list, letter, k) => list[k] ?? (list[k] = letter + k);
+  // Where each number of a bar is headed. A scene never changes after it is made (only its scroll does), so a bar keeps the answer.
   function barTargets(b, sc) {
-    const t = { pos: b.i * sc.step };
+    let t = b._tg;
+    if (t) return t;
+    t = { pos: b.i * sc.step };
     sc.panels.forEach((pn, k) => {
       const v = b.v[k];
-      t['H' + k] = v?.ok ? Math.max(2, v.p * pn.span) : 0;
-      t['L' + k] = v?.loc ? Math.max(2, v.loc.p * pn.span) : 0;
-      t['B' + k] = pn.base;
+      t[keyOf(HK, 'H', k)] = v?.ok ? Math.max(2, v.p * pn.span) : 0;
+      t[keyOf(LK, 'L', k)] = v?.loc ? Math.max(2, v.loc.p * pn.span) : 0;
+      t[keyOf(BK, 'B', k)] = pn.base;
     });
-    return t;
+    return b._tg = t;
   }
   const springAt = (k, tgt, s, t) => !s ? tgt : isBounce(k) ? spBVal(tgt, s, t) : spVal(tgt, s, t, W_POS);
   const springVel = (k, s, t) => !s ? 0 : isBounce(k) ? spBVel(s, t) : spVel(s, t, W_POS);
@@ -2961,6 +2966,31 @@ const Paint = (() => {
     return `${weight} ${px}px ${AA.fam}`;
   }
 
+  // What a frame asks again and again is kept on the scene's own objects (they are made anew with every scene), not found by key: a text
+  // sprite's key, like the fit's, is a long string to make and look up, and a frame of bars has some hundreds of them. A kept answer
+  // holds while the sprite cache stands (`gen`) and the screen's density does.
+  function figureOf(owner, slot, text, max, min, width, dpr) {  // a figure's text in the font that fits it: { font, fs, sp }
+    const list = owner._fig ??= [];
+    let e = list[slot];
+    if (!e || e.dpr !== dpr || e.sp.gen !== spriteGen) {
+      const font = fitFont(400, max, min, text, width);
+      e = list[slot] = { dpr, font, fs: parseFloat(/(\d+(?:\.\d+)?)px/.exec(font)[1]), sp: makeTextSprite(font, text, false, dpr) };
+    }
+    return e;
+  }
+  function wordOf(owner, slot, font, text, dpr) {  // a fixed word (a caption) in a font, as a sprite
+    const list = owner._words ??= [];
+    let e = list[slot];
+    if (!e || e.dpr !== dpr || e.sp.gen !== spriteGen) e = list[slot] = { dpr, sp: makeTextSprite(font, text, false, dpr) };
+    return e.sp;
+  }
+  function labelOf(b, dpr) {  // the logo and name under a column; made again when its logo has arrived
+    const ok = (b.logo && logoCache.get(b.logo)?.ok) ? 1 : 0;
+    let c = b._lab;
+    if (!c || c.dpr !== dpr || c.ok !== ok || c.sp.gen !== spriteGen) c = b._lab = { dpr, ok, sp: makeLabelSprite(b, dpr) };
+    return c.sp;
+  }
+
   function paintBarsGL(canvas, bs, now, ov = null) {
     const began = performance.now();
     const st = GL.initCanvas(canvas);
@@ -3026,14 +3056,16 @@ const Paint = (() => {
     const anyHot = !!ringed;
     const viewSpan = sc.w;
     const visLo = sc.scroll - sc.step * 2, visHi = sc.scroll + viewSpan + sc.step * 2;
-    const tgts = new Map();
-    const tgtOf = b => tgts.get(b) ?? tgts.set(b, barTargets(b, sc)).get(b);
-    const valAt = (b, it, k, t) => it?.s?.[k] ? springAt(k, tgtOf(b)[k], it.s[k], t) : tgtOf(b)[k];
+    const tgtOf = b => barTargets(b, sc);  // kept on the bar
+    // a number of a bar at a time: its spring's, while it moves; else the number it is headed for, which is where it is
+    const valAt = moving ? (b, it, k, t) => it?.s?.[k] ? springAt(k, tgtOf(b)[k], it.s[k], t) : tgtOf(b)[k] : (b, it, k) => tgtOf(b)[k];
 
-    // Collect visible items & compute peak motion for adaptive slicing
+    // Collect visible items & compute peak motion for adaptive slicing. Still, the columns on show are the ones between two indices
+    // (a list is a row of equal steps), not a test of each of the hundreds.
     const visItems = [];
     let maxMove = 0;
-    for (let i = 0; i < items.length; i++) {
+    const iFrom = moving ? 0 : Math.max(0, Math.floor((sc.scroll - sc.pad) / sc.step) - 2), iTo = moving ? items.length : Math.min(items.length, Math.ceil((sc.scroll + viewSpan - sc.pad) / sc.step) + 2);
+    for (let i = iFrom; i < iTo; i++) {
       const b = items[i], it = bs.items.get(b.slug);
       if (!moving && (i * sc.step + sc.pad + sc.step < sc.scroll - sc.step || i * sc.step + sc.pad > sc.scroll + viewSpan + sc.step)) continue;
       const tgtA = keeps && !keeps(b) ? 0.18 : (anyHot && b.model !== ringed ? 0.6 : 1);
@@ -3066,9 +3098,8 @@ const Paint = (() => {
     const fDia = `11px ${AA.fam}`, fTitle = `${AA.titleFs}px ${AA.fam}`, fNote = `${AA.noteFs}px ${AA.fam}`;
     const inset = (sc.step - AA.barW) / 2;
 
-    const pushWord = (cnt, font, text, x0, y0, x1, y1, align, ink, a0, a1, snap) => {
-      if (!text || (a0 <= 0.002 && a1 <= 0.002)) return cnt;
-      const sp = makeTextSprite(font, text, false, dpr);
+    const pushSp = (cnt, sp, x0, y0, x1, y1, align, ink, a0, a1, snap) => {  // a text sprite, its text anchored at (x, y)
+      if (a0 <= 0.002 && a1 <= 0.002) return cnt;
       const anchor = sp.pad + (align === 'left' ? 0 : align === 'right' ? sp.w : sp.w / 2);
       const px0 = snap ? Math.round((x0 - anchor) * dpr) : (x0 - anchor) * dpr;
       const py0 = snap ? Math.round((y0 - sp.up) * dpr) : (y0 - sp.up) * dpr;
@@ -3121,19 +3152,19 @@ const Paint = (() => {
         const pn = panels[k], top = sc.h - pn.base - pn.span, by = top - (k === npan - 1 ? AA.capTop : AA.capMid);
         let x = 36;
         if (pn.title) {
-          spc = pushWord(spc, fTitle, pn.title, x, by, x, by, 'left', inkL, 1, 1, true);
-          sample.font = fTitle;
-          x += sample.measureText(pn.title).width + 14;
+          const ts = wordOf(pn, 0, fTitle, pn.title, dpr);
+          spc = pushSp(spc, ts, x, by, x, by, 'left', inkL, 1, 1, true);
+          x += ts.w + 14;  // a sprite's `w` is its text measured in the font it was made in
           if (pn.note) {
-            spc = pushWord(spc, fNote, pn.note, x, by, x, by, 'left', dimL, 1, 1, true);
-            sample.font = fNote;
-            x += sample.measureText(pn.note).width + 34;
+            const ns = wordOf(pn, 1, fNote, pn.note, dpr);
+            spc = pushSp(spc, ns, x, by, x, by, 'left', dimL, 1, 1, true);
+            x += ns.w + 34;
           }
         }
         if (k === 0 && sc.legend) {
           const lx = pn.title ? x + 20 : 36;
           spc = pushPic(spc, makeSwatchSprite(dpr), lx, by - 18.7, lx, by - 18.7, 1, 1, true);
-          spc = pushWord(spc, fTitle, 'No publicly available API', lx + 44, by, lx + 44, by, 'left', inkL, 1, 1, true);
+          spc = pushSp(spc, wordOf(sc, 0, fTitle, 'No publicly available API', dpr), lx + 44, by, lx + 44, by, 'left', inkL, 1, 1, true);
         }
       }
 
@@ -3153,8 +3184,9 @@ const Paint = (() => {
       }
 
       // 4) active visible bars
+      const dia = wordOf(sc, 1, fDia, '◆', dpr);
       for (let vi = 0; vi < visItems.length; vi++) {
-        const b = visItems[vi], it = bs.items.get(b.slug), hue = hueOf(b.hue);
+        const b = visItems[vi], it = bs.items.get(b.slug), hue = b._hue ??= hueOf(b.hue);
         const born = moving && it?.born;
         const enter0 = born ? enterDotAt(t0s) : 1, enter1 = born ? enterDotAt(t1s) : 1;
         const baseA = it ? it.alpha : 1;
@@ -3168,9 +3200,10 @@ const Paint = (() => {
         for (let k = 0; k < npan; k++) {
           const v = b.v[k];
           if (!v?.ok) continue;
-          const stillK = stillPos && (!moving || (!it?.s?.['H' + k] && !it?.s?.['B' + k] && !born));
-          const h0 = Math.max(0.5, valAt(b, it, 'H' + k, t0s) * (born ? enter0 : 1)), h1 = Math.max(0.5, valAt(b, it, 'H' + k, t1s) * (born ? enter1 : 1));
-          const base0 = valAt(b, it, 'B' + k, t0s), base1 = valAt(b, it, 'B' + k, t1s);
+          const hk = keyOf(HK, 'H', k), bk = keyOf(BK, 'B', k), lk = keyOf(LK, 'L', k);
+          const stillK = stillPos && (!moving || (!it?.s?.[hk] && !it?.s?.[bk] && !born));
+          const h0 = Math.max(0.5, valAt(b, it, hk, t0s) * (born ? enter0 : 1)), h1 = Math.max(0.5, valAt(b, it, hk, t1s) * (born ? enter1 : 1));
+          const base0 = valAt(b, it, bk, t0s), base1 = valAt(b, it, bk, t1s);
           const by0 = sc.h - base0 - h0 + rise0, by1 = sc.h - base1 - h1 + rise1;
           const flags = 32 | (b.pinned && k === 0 ? 8 : 0) | (v.clip ? 16 : 0) | (b.noApi ? 64 : 0);
           const loc = v.loc;
@@ -3178,28 +3211,32 @@ const Paint = (() => {
           rc = pushRect(st, rc, bx0, by0, bw, h0, bx1, by1, bw, h1, hue.lin, 1, hue.light, 1, a0, a1, AA.radius, flags);
           // the value: centred in the bar, in the ink that reads on its colour; over the bar when it is short, faded or paired
           const roomy = !loc && !v.clip && h0 >= 34 && h1 >= 34;
-          if (roomy) {
-            const f = fitFont(400, AA.valFs, 11, v.text, AA.barW - 4), fs = parseFloat(/(\d+(?:\.\d+)?)px/.exec(f)[1]);
-            spc = pushWord(spc, f, v.text, cx0, by0 + h0 / 2 + fs * 0.358, cx1, by1 + h1 / 2 + fs * 0.358, 'center', hue.ink, a0, a1, stillK);
-          } else {
-            const f = fitFont(400, loc ? 13 : AA.valFs, 10, v.text, bw + (loc ? 8 : 4));
-            spc = pushWord(spc, f, v.text, bx0 + bw / 2, by0 - 7, bx1 + bw / 2, by1 - 7, 'center', inkL, a0, a1, stillK);
+          if (v.text) {
+            if (roomy) {
+              const fg = figureOf(v, 0, v.text, AA.valFs, 11, AA.barW - 4, dpr);
+              spc = pushSp(spc, fg.sp, cx0, by0 + h0 / 2 + fg.fs * 0.358, cx1, by1 + h1 / 2 + fg.fs * 0.358, 'center', hue.ink, a0, a1, stillK);
+            } else {
+              const fg = figureOf(v, 1, v.text, loc ? 13 : AA.valFs, 10, bw + (loc ? 8 : 4), dpr);
+              spc = pushSp(spc, fg.sp, bx0 + bw / 2, by0 - 7, bx1 + bw / 2, by1 - 7, 'center', inkL, a0, a1, stillK);
+            }
           }
           if (loc) {
-            const hl0 = Math.max(0.5, valAt(b, it, 'L' + k, t0s) * (born ? enter0 : 1)), hl1 = Math.max(0.5, valAt(b, it, 'L' + k, t1s) * (born ? enter1 : 1));
+            const hl0 = Math.max(0.5, valAt(b, it, lk, t0s) * (born ? enter0 : 1)), hl1 = Math.max(0.5, valAt(b, it, lk, t1s) * (born ? enter1 : 1));
             const lx0 = bx0 + bw + 2, lx1 = bx1 + bw + 2, ly0 = sc.h - base0 - hl0 + rise0, ly1 = sc.h - base1 - hl1 + rise1;
             rc = pushRect(st, rc, lx0, ly0, bw, hl0, lx1, ly1, bw, hl1, accL, 0.16, accL, 0.95, a0, a1, 2, 4 | 32);
-            const f = fitFont(400, 13, 10, loc.text, bw + 8);
-            spc = pushWord(spc, f, loc.text, lx0 + bw / 2, ly0 - 7, lx1 + bw / 2, ly1 - 7, 'center', accL, a0, a1, stillK);
+            if (loc.text) {
+              const fg = figureOf(loc, 2, loc.text, 13, 10, bw + 8, dpr);
+              spc = pushSp(spc, fg.sp, lx0 + bw / 2, ly0 - 7, lx1 + bw / 2, ly1 - 7, 'center', accL, a0, a1, stillK);
+            }
           }
           if (b.front && k === 0) {
             const up = roomy ? 14 : 34;
-            spc = pushWord(spc, fDia, '◆', cx0, by0 - up + 8, cx1, by1 - up + 8, 'center', accL, a0, a1, stillK);
+            spc = pushSp(spc, dia, cx0, by0 - up + 8, cx1, by1 - up + 8, 'center', accL, a0, a1, stillK);
           }
         }
 
         // the logo and the name under the first panel's baseline
-        const sp = makeLabelSprite(b, dpr);
+        const sp = labelOf(b, dpr);
         const baseline0 = sc.h - valAt(b, it, 'B0', t0s) + rise0, baseline1 = sc.h - valAt(b, it, 'B0', t1s) + rise1;
         spc = pushPic(spc, sp, cx0 + sp.ox, baseline0 + sp.oy, cx1 + sp.ox, baseline1 + sp.oy, a0, a1, stillPos && (!moving || (!it?.s?.B0 && !born)));
       }
