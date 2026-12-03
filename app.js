@@ -495,16 +495,19 @@ const GPU_PRESETS = [
 const GPU_BY_ID = new Map(GPU_PRESETS.map(p => [p[0], p]));
 // 17¢ is the US average residential rate (EIA, 2026). 32 GB of system RAM is what most machines have; a big MoE spills its experts into it.
 const LOCAL_DEFAULT = { on: false, preset: 'rtx5090', name: 'RTX 5090 (32 GB)', count: 1, vram: 32, bw: 1792, watts: 475, cents: 17, prec: 'fit:Q4', bits: 2.5, spec: 1, ram: 32, ram_bw: 80, fitOnly: false, calModel: '', calQuant: 'Q4', calTps: 0, customTps: {} };
-const LOCAL_PROMPT = `I want to price running open-weight LLMs on my own hardware for BenchHub (lec312.github.io/benchhub). Interview me in at most five short questions, then reply with one line of JSON and nothing else.
+const LOCAL_PROMPT = `I want to price running open-weight LLMs on my own hardware for BenchHub (lec312.github.io/benchhub).
 
-Ask about: my GPU model and how many; any power limit or undervolt; my system RAM; the app I run models in (LM Studio, llama.cpp, Ollama, vLLM, SGLang, Basalt...) and whether it uses speculative decoding (MTP, EAGLE, DSpark, a draft model); my electricity rate.
+IMPORTANT — DO NOT BE LAZY:
+If you have shell/file/tool access on this machine (or already know my rig from our conversation), INSPECT AND MEASURE EVERYTHING YOU CAN FIRST instead of asking me. Only ask me for values you genuinely cannot discover locally (such as my electricity rate if unknown, or my minimum quantization floor) — 0 questions if you already know everything, otherwise at most 2 short questions. Then reply with ONE LINE OF JSON and nothing else.
 
-Measure rather than guess:
-- Power: have me read the GPU's draw while a long reply is generating and again at idle. NVIDIA: nvidia-smi --query-gpu=power.draw --format=csv -lms 500 · Mac: sudo powermetrics --samplers gpu_power · AMD: rocm-smi --showpower. watts = (generating - idle) / 0.9 for the power supply's losses, summed over every GPU. It is not the power limit.
-- Rate: the total on my bill divided by the kWh it charges for, delivery and taxes included, converted to US dollars.
-- Speed, if I can: one model I run, its quantization, and my actual tokens per second (with speculative decoding on if I use it; BenchHub scales every other model to match).
+What to inspect/measure automatically when you have local access (or ask only if you have no local access):
+- GPU & power: run nvidia-smi --query-gpu=name,memory.total,power.limit,power.draw --format=csv (or rocm-smi --showpower / sudo powermetrics --samplers gpu_power). Check router/server configs or logs for active power cap. watts = (generating - idle) / 0.9 summed over GPUs (marginal active decode wall draw, NOT raw power limit).
+- System RAM: inspect installed GB and DDR speed (Win32_PhysicalMemory, /proc/meminfo, sysctl hw.memsize).
+- Local LLM server, model(s), quantization & ACTUAL measured tok/s: check running inference processes, configs, and logs (Basalt, llama.cpp / llama-server, LM Studio, Ollama, vLLM, SGLang, etc.) for the exact model(s) I actually run, exact quantization or bits/weight, speculative decoding (MTP, EAGLE, DSpark, draft model), and real logged or freshly timed output tok/s.
+- Electricity rate: total bill divided by kWh (delivery & taxes included, USD). Use 0.17 if unknown and mention only if asking.
 
-{"name":"short rig label","count":number of GPUs,"vram":GB per GPU (unified memory such as a Mac: what the GPU may use, about 75% of RAM),"bw":memory bandwidth per GPU in GB/s from the spec sheet (the peak figure, not a measured one),"watts":measured as above,"kwh":US dollars per kWh,"ram":system RAM in GB (0 on unified memory),"ram_bw":system RAM bandwidth in GB/s (dual-channel DDR5 is about 80),"speed":speed-up from speculative decoding (used only when measured is null; 1 when off, 1.3 to 1.8 typical),"floor":lowest quantization I accept ("Q8","Q6","Q5","Q4","Q3","Q2","Q1", or any custom bits/weight number like 2.5),"measured":{"model":"its name as Artificial Analysis lists it","quant":"e.g. Q4_K_M, NVFP4, MXFP4, FP8, or bits/weight number","tps":actual tokens per second} or null}`;
+Reply with one line of JSON and nothing else:
+{"name":"short rig label","count":number of GPUs,"vram":GB per GPU (unified memory such as a Mac: what the GPU may use, about 75% of RAM),"bw":memory bandwidth per GPU in GB/s from the spec sheet (peak figure, not measured),"watts":marginal active decode wall watts as above,"kwh":US dollars per kWh,"ram":system RAM in GB (0 on unified memory),"ram_bw":system RAM bandwidth in GB/s (dual-channel DDR5 is about 80),"speed":speed-up from speculative decoding (used only when measured is null; 1 when off, 1.3 to 1.8 typical),"floor":lowest quantization I accept ("Q8","Q6","Q5","Q4","Q3","Q2","Q1", or custom bits/weight like 2.5),"measured":{"model":"exact model name as Artificial Analysis lists it","quant":"e.g. Q4_K_M, NVFP4, MXFP4, FP8, or bits/weight number","tps":actual measured tokens per second} or null,"models":{"Optional exact model name":actual_measured_tps}}`;
 // Bits per weight. GGUF from llama.cpp's quantize table (Q8_0 8.5, Q6_K 6.56, Q5_K_M ~5.7, Q4_K_M ~4.85, Q3_K_M 3.91, Q2_K ~3.2, IQ1_M 1.75);
 // NVFP4 is 4 + 8/16 (an FP8 scale per 16), MXFP4 4 + 8/32 (an E8M0 scale per 32); 4-bit AWQ/GPTQ with group-128 scales about 4.25.
 const FORMATS = { BF16: 16, FP8: 8, Q8: 8.5, Q6: 6.56, Q5: 5.7, Q4: 4.85, NVFP4: 4.5, MXFP4: 4.25, AWQ: 4.25, Q3: 3.91, Q2: 3.2, Q1: 1.75 };
@@ -561,9 +564,20 @@ function parseLocalPaste(raw) {
       else if (num(o.floor)) Object.assign(L, { prec: 'fit:bits', bits: num(o.floor) });
       else if (LADDER.includes(fmtOf(o.floor))) L.prec = 'fit:' + fmtOf(o.floor);
       if (m?.model && num(m.tps)) {
-        const mq = num(m.quant) ? (L.bits = num(m.quant), 'bits') : (fmtOf(m.quant) ?? 'Q4');
+        const mq = num(m.quant) ? (L.calBits = num(m.quant), 'bits') : (delete L.calBits, fmtOf(m.quant) ?? 'Q4');
         Object.assign(L, { calModel: String(m.model).slice(0, 80), calQuant: mq, calTps: num(m.tps) });
       } else Object.assign(L, { calModel: '', calTps: 0 });  // do not carry an earlier rig's calibration onto a new paste
+      const perModel = o.models ?? o.custom_tps;
+      if (perModel && typeof perModel === 'object' && !Array.isArray(perModel)) {
+        L.customTps = {};
+        const open = rows.filter(r => r.open && r.params > 0);
+        for (const [k, v] of Object.entries(perModel)) {
+          if (!(num(v) > 0)) continue;
+          const want = String(k).trim().toLowerCase();
+          const hit = models.has(k) ? models.get(k)[0] : open.find(r => baseName(r.name) === want) ?? open.find(r => r.name.toLowerCase().startsWith(want));
+          if (hit) L.customTps[hit.model] = num(v);
+        }
+      }
       L.preset = 'custom'; L.on = true;
       return true;
     } catch {}
@@ -580,21 +594,23 @@ function parseLocalPaste(raw) {
   if (match || wm || cm) { L.on = true; return true; }
   return false;
 }
-let calib = 1, calibNote = '';  // measured ÷ estimated tok/s on the model the user timed: it scales every estimate to their rig
+let calib = 1, calibNote = '', calMatchedModel = '', calMatchedQuant = '';  // measured ÷ estimated tok/s on the model the user timed: it scales every estimate to their rig
 // force: a format to price at whatever fits, for timing one model; otherwise L.prec ('fit:Q4': the best that fits, down to Q4; 'is:NVFP4')
 function estimateLocal(r, force) {
   const custom = !force && L.customTps && +L.customTps[r.model] > 0 ? +L.customTps[r.model] : 0;
-  if ((!r.open || !(r.params > 0)) && !custom) return null;
+  const isCalHit = !force && !custom && calMatchedModel && r.model === calMatchedModel && +L.calTps > 0;
+  const measuredTps = custom || (isCalHit ? +L.calTps : 0);
+  if ((!r.open || !(r.params > 0)) && !measuredTps) return null;
   const params = r.params > 0 ? r.params : 0, isMoe = r.active > 0 && r.active < params, active = isMoe ? r.active : params, nat = nativeOf(r);
   const vram = Math.max(1, +L.vram || 24), bwEff = Math.max(10, +L.bw || 1000) * 0.75, kv = kvPerToken(active || 1);
   const usable = Math.max(0, vram - Math.min(2, vram * 0.12) - 1 - KV_FIT * kv);  // OS and display, runtime buffers, a 32k context
   const ramGb = GPU_BY_ID.get(L.preset)?.[5] ? 0 : Math.max(0, +L.ram || 0), spare = ramGb - Math.min(8, ramGb / 4);  // what the OS leaves
-  const [mode, want] = (force ? 'is:' + force : L.prec).split(':');
-  const bits = Math.max(0.01, +L.bits || 2.5), typed = [`${bits} bits`, bits];  // any precision the user types, 0.1 bits or 32
+  const [mode, want] = (force ? 'is:' + force : isCalHit ? 'is:' + calMatchedQuant : L.prec).split(':');
+  const bits = Math.max(0.01, +((force || isCalHit) && L.calBits > 0 ? L.calBits : L.bits) || 2.5), typed = [`${bits} bits`, bits];  // any precision the user types, 0.1 bits or 32
   const names = mode !== 'fit' ? [want === 'native' ? nat[0] : want] : want === 'bits' ? LADDER.filter(f => FORMATS[f] > bits).concat('bits') : LADDER.slice(0, LADDER.indexOf(want) + 1);
   const formats = names.map(f => f === 'bits' ? (bits > nat[1] ? nat : typed) : f === nat[0] || FORMATS[f] > nat[1] ? nat : [f, FORMATS[f]]);
   let chosen = params > 0 ? formats.find(([, bpw]) => params * bpw / 8 <= usable) : formats[0], ramFrac = 0;
-  if (!chosen && (force || custom)) chosen = formats[formats.length - 1];  // the user ran it, so it fits their context
+  if (!chosen && (force || measuredTps)) chosen = formats[formats.length - 1];  // the user ran it, so it fits their context
   if (!chosen) {  // spill the leanest allowed format into system RAM
     const lean = formats[formats.length - 1], wGb = params * lean[1] / 8;
     if (!(spare > 0) || wGb > usable + spare) return null;
@@ -602,12 +618,12 @@ function estimateLocal(r, force) {
     ramFrac = 1 - usable / wGb;
   }
   const [q, bpw] = chosen, wGb = params * bpw / 8, activeGb = active * bpw / 8;
-  if (custom && wGb > usable && spare > 0) ramFrac = Math.min(0.95, Math.max(0, 1 - usable / wGb));
+  if (measuredTps && wGb > usable && spare > 0) ramFrac = Math.min(0.95, Math.max(0, 1 - usable / wGb));
   const tVram = (activeGb * (1 - ramFrac) + KV_READ * kv) / bwEff;
   const tRam = ramFrac > 0 ? (activeGb * ramFrac) / Math.max(10, +L.ram_bw || 80) : 0;
   const tOvh = isMoe ? 0.0022 : 0.0015;  // kernel launch / MoE router latency floor
   const tBase = tVram + tRam + tOvh;
-  const tps = custom || (force ? 1 : calibNote.startsWith('speeds') ? calib : +L.spec || 1) / tBase;  // a measured speed already holds any speculative decoding
+  const tps = measuredTps || (force ? 1 : calibNote.startsWith('speeds') ? calib : +L.spec || 1) / tBase;  // a measured speed already holds any speculative decoding
   // A decoding GPU draws near its limit even when memory is not the bottleneck (an RTX 5090 decoding Inkling 2 Mini at 400 W drew
   // 383 to 391 W), so its draw falls only while it waits on system RAM, and the CPU streaming the spilled weights adds about 60 W.
   const watts = Math.max(0, (+L.watts || 0) * (tVram + tOvh) / tBase + 60 * tRam / tBase);
@@ -618,18 +634,21 @@ function estimateLocal(r, force) {
   const offl = ramFrac > 0 ? ` · ${Math.round(ramFrac * 100)}% in RAM` : '';
   const gang = L.count > 1 ? ` · ${L.count} GPUs tensor-parallel` : '';
   const lossy = bpw < 4 && q !== nat[0] ? ` · AA scored it at ${nat[0]}: expect a lower score` : '';  // below 4 bits quality falls off
-  const tpsTag = custom ? `${Math.round(tps)} tok/s (measured)` : `~${Math.round(tps)} tok/s`;
+  const tpsTag = measuredTps ? `${Math.round(tps)} tok/s (measured)` : `~${Math.round(tps)} tok/s`;
   const note = `Local · ${q}${offl} · ${tpsTag} · ${Math.round(watts)}W @ ${+L.cents}¢/kWh${wGb > 0 ? ` · ${wGb.toFixed(1)} GB` : ''}${gang}${lossy}`;
-  return { q, tps, watts, priceOut, cost, time, wGb, ramFrac, measured: !!custom, note };
+  return { q, tps, watts, priceOut, cost, time, wGb, ramFrac, measured: !!measuredTps, note };
 }
 function calibrate() {
-  calib = 1; calibNote = '';
+  calib = 1; calibNote = ''; calMatchedModel = ''; calMatchedQuant = '';
   const want = String(L.calModel || '').trim().toLowerCase();
   if (!want || !(+L.calTps > 0)) return;
   const open = rows.filter(r => r.open && r.params > 0);
   const r = open.find(r => baseName(r.name) === want) ?? open.find(r => r.name.toLowerCase().startsWith(want));
   if (!r) { calibNote = 'model not found'; return; }
-  calib = +L.calTps / estimateLocal(r, FORMATS[L.calQuant] || L.calQuant === 'bits' ? L.calQuant : 'Q4').tps;  // no limits: a new trick may beat any model
+  const q = FORMATS[L.calQuant] || L.calQuant === 'bits' ? L.calQuant : 'Q4';
+  calib = +L.calTps / estimateLocal(r, q).tps;  // no limits: a new trick may beat any model
+  calMatchedModel = r.model;
+  calMatchedQuant = q;
   calibNote = `speeds ×${calib.toFixed(2)}`;
 }
 const isCostCol = k => k === 'cost' || k === 'run_cost' || k === 'price_out' || k === 'sub_cost' || k === 'sub_run' || k === 'local_cost' || k === 'local_price' || /\.(\$s?)$/.test(k);
