@@ -72,3 +72,12 @@ Differing pixels are written to `perf/results/verify*/` and `diffview.py A.png B
 * About a millisecond of every frame's main-thread time is the browser's frame pipeline (an empty scrolling page with one canvas costs 1.1 ms),
   so `main_per_drawn_ms` has a floor that no change to the page's own code goes under.
 * A run is dropped from `report.py` if the page threw (a server hiccup, usually); the console's other errors are listed per run.
+
+## Rules that keep a comparison honest
+
+* Serve builds with `perf/serve.py`, not `python -m http.server` (its listen backlog of 5 loses scripts under a burst of requests, and the page then throws "DATA is not defined").
+* Time with `gpu run --perf` (alone on the GPU); judge pixels in software GL with `verify.py`. A different GPU, or a lease shared with another project's jobs, moves the timer-query numbers.
+* Sprites that go to the GL atlas are made on software canvases only when they are plain text without a halo (`makeTextSprite`); stroked, rotated and haloed text rasterises differently there and fails the pixel check. That change is only a gain together with the 4096 square atlas: on a dense screen the small atlas wraps mid-frame and every software sprite is uploaded again.
+* The frame timer query must end in a microtask, not at the next frame, or it counts the compositor's work too.
+* A settled screenshot is only comparable once every logo is in and the shelf's thumbnails have finished (they paint a few at a time); `verify.py` loads all logos first, and a differing shelf strip that is gone six seconds later is timing, not a difference.
+* Run the checker's own baseline once (build against itself) to see what is noise before reading a difference.
