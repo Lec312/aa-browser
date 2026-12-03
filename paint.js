@@ -1160,9 +1160,19 @@ const Paint = (() => {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
 
-    function checkAtlas(st) {
-      const a = st.atlas;
-      if (a.gen !== spriteGen || a.y > a.size - 256) {
+    // A sprite has as many texels as the screen is dense, so on a screen of 2x or 3x the sprites of one frame (a label alone is 190 x 300) fill
+    // a 2048 square within that frame, the shelf wraps in the middle of it, and every sprite is uploaded again for each slice of the blur.
+    // A dense screen gets a 4096 square (64 MB, made once), and the margin before the shelf is started over grows with the density.
+    function checkAtlas(st, dpr = 1) {
+      const a = st.atlas, gl = st.gl;
+      const want = dpr > 1.25 ? Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE)) : a.size;
+      if (want > a.size) {
+        gl.bindTexture(gl.TEXTURE_2D, a.tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, want, want, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        a.size = want;
+        a.gen = -1;  // what it held is gone
+      }
+      if (a.gen !== spriteGen || a.y > a.size - 256 * Math.ceil(dpr)) {
         a.x = 1; a.y = 1; a.rowH = 0;
         a.map = new WeakMap();
         a.gen = spriteGen;
@@ -1859,7 +1869,7 @@ const Paint = (() => {
     const bgL = lin(pal.bg), textL = lin(pal.text), dimL = lin(pal.dim), gridL = lin(pal.grid), accL = lin(pal.accent), blackL = [0, 0, 0], frontL = dark ? lin('#fff') : textL;
     const a = scene.area, run = runs.get(scene) ?? (runs.set(scene, freshRun(scene)), runs.get(scene));
     GL.ensureSize(st, canvas.width, canvas.height);
-    GL.checkAtlas(st);
+    GL.checkAtlas(st, dpr);
 
     // Empty chart
     if (scene.empty) {
@@ -3006,7 +3016,7 @@ const Paint = (() => {
     const bgL = lin(AA.bg), inkL = lin(AA.ink), gridL = lin(AA.grid), dimL = lin(AA.dim), accL = lin(AA.accent), hoverL = lin(AA.hover);
     const sc = bs.scene, items = sc.items, panels = sc.panels, npan = panels.length;
     GL.ensureSize(st, canvas.width, canvas.height);
-    GL.checkAtlas(st);
+    GL.checkAtlas(st, dpr);
 
     // Empty bars message
     if (!items.length) {
