@@ -302,7 +302,7 @@ const DEFAULT = {
   x: 'sub_cost', y: 'ii', xscale: 'lin', yscale: 'lin', zoom: null, frontier: true, labels: true, lines: true, trim: true,  // scale: lin, log or toe
   bars: false,  // the large chart as bars, sorted by the vertical metric, instead of dots
   vert: false,  // the bars stand up, left to right, instead of lying in a list (only with bars)
-  priceBars: 'sub_cost',  // standing bars, not raised: a second set over them, each model's price or speed in the same column ('sub_cost', 'cost', 'speed' or '' for none)
+  priceBars: 'x',  // standing bars, not raised: a second set over them in the same column: 'x' follows the horizontal metric, or a fixed 'sub_cost', 'cost' or 'speed'; '' for none
   tx: ['sub_cost', 'cost', 'time', 'speed', 'price_in', 'price_out', 'out_tokens', 'ctx', 'openness', 'params'], ty: ['ii'],
   cols: ['ii', 'eci', 'sub_cost', 'cost', 'sub_x', 'plan', 'time', 'speed', 'price_in', 'price_out', 'ctx', 'hle_d', 'tb41', 'gdpval'],
   sort: 'ii', dir: -1,
@@ -348,7 +348,7 @@ function clean(saved) {  // links and storage are untrusted: keep only values sh
   s.compare = Object.fromEntries(Object.entries(s.compare).filter(([model, slot]) =>
     models.has(model) && Number.isInteger(slot) && slot >= 0 && slot < SERIES.length && !taken.has(slot) && !!taken.add(slot)));
   if (!['graphs', 'table', 'compare'].includes(s.view)) s.view = DEFAULT.view;
-  if (!['', 'sub_cost', 'cost', 'speed'].includes(s.priceBars)) s.priceBars = DEFAULT.priceBars;
+  if (!['', 'x', 'sub_cost', 'cost', 'speed'].includes(s.priceBars)) s.priceBars = DEFAULT.priceBars;
   if (s.bars) s.vert = true;  // links and saved views from when bars could also lie in a list: they stand up now
   s.tab = MOVED[s.tab] ?? s.tab;  // a link or saved view made under an older name for the category
   if (![...SPECIAL, 'pairs', ...tabs].includes(s.tab)) s.tab = DEFAULT.tab;
@@ -1082,6 +1082,17 @@ const read = keys => JSON.stringify(keys.map(k => S[k]));
 const FILTERS = ['q', 'open', 'reasoning', 'latest', 'retired', 'priced', 'apiOnly', 'mine', 'plans', 'tier', 'pinnedOnly', 'pins', 'ranges', 'labs', 'labsOnly', 'hidden'];
 const STAGE = [...FILTERS, 'compare', 'efforts', 'lines', 'view'];  // what decides the rows each chart is drawn from
 const SHOWN = ['xscale', 'yscale', 'trim', 'frontier', 'labels', 'lines'];  // with the zoom, the rest of what the large chart reads
+// The metric the second set of standing bars shows: the horizontal one ('x'), or the fixed price or speed picked beside Expanded.
+const topKey = () => S.priceBars === 'x' ? S.x : S.priceBars;
+// Its scale. Costs and times stop at the 80th percentile (dearer bars fade); a higher-is-better figure or a count that a few models
+// dwarf stops at the 92nd percentile when the largest is over 2.5 times it, else at the largest; a date keeps a stub for the oldest.
+function topScale(key, shown) {  // `shown`: the finite figures, smallest first
+  const c = COL.get(key), hi = shown[shown.length - 1], pick = f => shown[Math.floor((shown.length - 1) * f)];
+  if (!shown.length) return { cap: 0, unit: () => 0 };
+  if (c.f === 'd') { const lo = shown[0]; return { cap: hi, unit: v => (v - lo + 30 * 864e5) / (hi - lo + 30 * 864e5) }; }
+  const cap = c.low ? pick(0.8) : shown.length > 16 && hi > pick(0.92) * 2.5 ? pick(0.92) : hi;
+  return { cap, unit: v => Math.min(1, v / cap) };
+}
 const LOCAL_SPEED_TWIN = { speed: 'local_tps', sub_tps: 'local_tps', speed_max: 'local_tps', time: 'local_time' };  // speed/time axes overlay Local alongside API/Sub when Local is on (cost axes swap directly)
 
 // Sizes are kept as the page last reported them. Asking the page for one after anything has been written makes the
@@ -1412,7 +1423,7 @@ function drawBars(x, y) {
   // or output tok/s in its column, on its own baseline (plus paired Local bar beside it when + Local is enabled).
   const span = boxH - label - 34, deck = S.expanded;
   const base2 = boxH + 18, span2 = span - 22;  // the caption has its own row over the tallest upper bar and its figure
-  const priceKey = both && span2 >= (S.view === 'compare' ? 42 : 70) ? S.priceBars : '';
+  const priceKey = both && span2 >= (S.view === 'compare' ? 42 : 70) ? topKey() : '';
   const isSpeedBar = priceKey === 'speed';
   const atPrice = !priceKey ? null : isSpeedBar ? r => S.priced && Number.isFinite(r.sub_tps) ? r.sub_tps : r.speed : reader(priceKey);
   const showPrice = r => isSpeedBar ? show(r, S.priced && Number.isFinite(r.sub_tps) ? 'sub_tps' : 'speed') : show(r, priceKey);
@@ -1420,10 +1431,7 @@ function drawBars(x, y) {
   const prices = atPrice ? list.map(p => atPrice(p.r)) : [];
   const local2s = atLocal2 ? list.map(p => p.r.localFit ? atLocal2(p.r) : NaN) : [];
   const shown = [...prices, ...local2s].filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
-  const p92 = shown.length ? shown[Math.floor((shown.length - 1) * 0.92)] : 0;
-  const cap = !shown.length ? 0
-    : isSpeedBar ? (shown.length > 16 && shown[shown.length - 1] > p92 * 2.5 ? p92 : shown[shown.length - 1])
-    : shown[Math.floor((shown.length - 1) * 0.8)];
+  const { cap, unit } = topScale(priceKey || 'sub_cost', shown);
   const priceOn = !!priceKey && cap > 0;
   const pins = new Set(S.pins);
   const total = priceOn ? base2 + span2 + 42 : boxH;
@@ -1434,10 +1442,11 @@ function drawBars(x, y) {
   const cap2 = $('barcap');
   setHidden(cap2, !priceOn);
   if (priceOn) {
-    const locLegend = local2Key ? ` · solid: ${isSpeedBar ? 'API/Sub' : priceKey === 'cost' ? 'API' : 'Sub'} · blue: Local (${L.name})` : '';
-    const capNote = isSpeedBar
-      ? (cap < shown[shown.length - 1] ? ` · scale ends at ${int(cap)} tok/s` : '')
-      : ` · scale ends at ${show({ [priceKey]: cap }, priceKey)}, dearer bars fade`;
+    const locLegend = local2Key ? ` · solid: ${isSpeedBar ? 'API/Sub' : priceKey === 'cost' || priceKey === 'time' ? 'API' : 'Sub'} · blue: Local (${L.name})` : '';
+    const topFmt = COL.get(priceKey), clipped = cap < shown[shown.length - 1];
+    const capNote = topFmt.f === 'd' || !clipped ? ''
+      : isSpeedBar ? ` · scale ends at ${int(cap)} tok/s`
+      : ` · scale ends at ${show({ [priceKey]: cap }, priceKey)}, ${topFmt.f === '$' ? 'dearer' : topFmt.low ? 'longer' : 'bigger'} bars fade`;
     setText(cap2, `${isSpeedBar ? (S.priced ? 'Sub / API tok/s' : 'Output tok/s') : priceKey === 'cost' ? 'API $/task' : COL.get(priceKey).l}${locLegend}${capNote}`);
     setVar(cap2, '--ct', topAt + 4 + 'px');
   }
@@ -1476,9 +1485,9 @@ function drawBars(x, y) {
       i, slug: r.slug, model: r.model, fam, effort,
       p: along(p.y),
       hasLocalMain, pLocal: hasLocalMain ? along(mainLoc) : 0, vLocalText: hasLocalMain ? show(r, mainLocalKey) : '',
-      q: priced ? Math.min(1, price / cap) : 0,
-      priced, clip: priced && price > cap,
-      local2, q2: local2 ? Math.min(1, loc2 / cap) : 0, clip2: local2 && loc2 > cap,
+      q: priced ? unit(price) : 0,
+      priced, clip: priced && price > cap && cap > 0 && COL.get(priceKey).f !== 'd',
+      local2, q2: local2 ? unit(loc2) : 0, clip2: local2 && loc2 > cap,
       front: S.frontier && front.has(r),
       pinned: pins.has(r.slug),
       hollow: m.hollow, shape: m.shape, color: m.pair,
@@ -2630,8 +2639,8 @@ function tooltip(event) {
   UX.trace(host, drawing, hit?.r, { number, mark: markOf, tier: r => r.tier && `(${r.tier})` });
   if (!hit) return;
   const r = hit.r, keys = hoverKeys(drawing.x, drawing.y).filter(k => r[k] !== undefined);
-  if ((L.on || S.priceBars === 'speed' || hit.localTwin) && r.local_tps !== undefined && !keys.includes('local_tps')) keys.push('local_tps');
-  if ((L.on || S.priceBars === 'speed' || hit.localTwin) && r.speed !== undefined && !keys.includes('speed')) keys.push('speed');
+  if ((L.on || topKey() === 'speed' || hit.localTwin) && r.local_tps !== undefined && !keys.includes('local_tps')) keys.push('local_tps');
+  if ((L.on || topKey() === 'speed' || hit.localTwin) && r.speed !== undefined && !keys.includes('speed')) keys.push('speed');
   const notes = new Set(keys.map(k => caveat(r, k)).filter(note => note && !note.endsWith(API_RATES) && !note.startsWith('Local · ')));  // the plan/local block already says this
   const planned = keys.some(isPlan) || (r.localUsed && keys.some(isCostCol)), rows = planned ? keys.filter((k, i) => i < 2 || k !== 'sub_fee') : keys;  // the plan's block gives its fee
   // against the dot pinned last (or the one before it, when this is it), what going to this one takes, on the chart's two axes
@@ -2639,7 +2648,7 @@ function tooltip(event) {
   const [vx, vy] = [reader(drawing.x), reader(drawing.y)];
   const versus = base && [vx(base), vy(base), vx(r), vy(r)].every(Number.isFinite)
     ? `<div class="vs"><span>from ${esc(base.name)}</span><span>${esc(Chart.deltaText({ x: vx(base), y: vy(base) }, { x: vx(r), y: vy(r) }, COL.get(drawing.x), COL.get(drawing.y)))}</span></div>` : '';
-  const locVsApi = r.local_tps > 0 && r.speed > 0 && (L.on || S.priceBars === 'speed' || hit.localTwin || drawing.x === 'speed' || drawing.y === 'speed')
+  const locVsApi = r.local_tps > 0 && r.speed > 0 && (L.on || topKey() === 'speed' || hit.localTwin || drawing.x === 'speed' || drawing.y === 'speed')
     ? `<div class="vs"><span>Local vs API speed</span><span>${(r.local_tps / r.speed).toFixed(2)}× (${show(r, 'local_tps')} vs ${show(r, 'speed')})</span></div>` : '';
   const locBlock = (hit.localTwin || (L.on && r.localFit && !planned)) && r.localNote
     ? `<div class="plan"><span>Local</span><span>${esc(L.name)}</span></div><small class="sold">${esc(r.localNote.replace(/^Local · /, ''))}</small>` : '';
@@ -3999,17 +4008,17 @@ function buildFrameScene(snap, w, h, margin) {
       const boxH = both ? Math.floor((avail + label - 16) / 2) : avail;
       const span = Math.max(48, boxH - label - 30);
       const base2 = boxH + 14, span2 = Math.max(40, span - 20);
-      const priceKey = both && span2 >= 50 ? S.priceBars : '', atPrice = priceKey && reader(priceKey);
+      const priceKey = both && span2 >= 50 ? topKey() : '', atPrice = priceKey && reader(priceKey);
       const prices = priceKey ? list.map(p => atPrice(p.r)) : [], shown = prices.filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
-      const cap = shown.length ? shown[Math.floor((shown.length - 1) * 0.8)] : 0, priceOn = !!priceKey && cap > 0;
+      const { cap, unit } = topScale(priceKey || 'sub_cost', shown), priceOn = !!priceKey && cap > 0;
       const pins = new Set(S.pins), step = col + 1, pad = 8;
       const items = list.map((p, i) => {
         const r = p.r, m = markOf(r), [fam, effort] = barName(r);
         const price = priceOn ? prices[i] : NaN, priced = Number.isFinite(price) && price >= 0;
         return {
           i, slug: r.slug, model: r.model, fam, effort,
-          p: along(p.y), q: priced ? Math.min(1, price / cap) : 0,
-          priced, clip: priced && price > cap,
+          p: along(p.y), q: priced ? unit(price) : 0,
+          priced, clip: priced && price > cap && COL.get(priceKey).f !== 'd',
           front: S.frontier && front.has(r), pinned: pins.has(r.slug),
           hollow: m.hollow, shape: m.shape, color: m.pair,
           vText: show(r, y), sText: Number.isFinite(p.x) ? show(r, x) : '–',
