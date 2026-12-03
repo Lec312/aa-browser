@@ -123,6 +123,23 @@
     const bytesOf = x => (x == null ? 0 : typeof x === 'number' ? x : x.byteLength ?? (x.width && x.height ? x.width * x.height * 4 : 0));
     const counted = ['bufferData', 'bufferSubData', 'texImage2D', 'texSubImage2D', 'bindFramebuffer', 'useProgram', 'bindTexture', 'bindVertexArray', 'bindBuffer',
       'uniform1f', 'uniform2f', 'uniform3fv', 'uniform4fv', 'uniform1i', 'enable', 'disable', 'blendFunc', 'viewport', 'readPixels', 'finish', 'flush', 'getError', 'getParameter', 'createTexture', 'createBuffer', 'pixelStorei', 'scissor'];
+    // detail pass: uploads are timed like draws (label "up:<call>"), since a frame's GPU time is not only its draws
+    for (const name of ['texSubImage2D', 'texImage2D', 'bufferSubData', 'bufferData']) {
+      wrap(name, function (o, a) {
+        if (P.on && P.cur && P.detail) {
+          const f = P.cur, gl = this;
+          gl.__ext ??= gl.getExtension('EXT_disjoint_timer_query_webgl2');
+          const q = gl.createQuery();
+          gl.beginQuery(TIME_ELAPSED, q);
+          const r = o.apply(gl, a);
+          gl.endQuery(TIME_ELAPSED);
+          f.det.push({ gl, q, l: 'up:' + name, n: 0, done: false });
+          f.pend = true;
+          return r;
+        }
+        return o.apply(this, a);
+      });
+    }
     for (const name of counted) {
       wrap(name, function (o, a) {
         if (P.count && P.on && P.cur) {
