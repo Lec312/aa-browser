@@ -179,6 +179,10 @@ const Paint = (() => {
   }, { rootMargin: '300px' });
 
   // ---- Sprite caches (Text RG mask, Pill Tags RGBA, Badges RGBA) ----
+  // A figure or a tick is drawn once and then read (uploaded to the atlas): on the processor, where the upload is a plain copy of its pixels. A
+  // canvas kept on the graphics card has to be rastered there and then copied from one context to another, and that wait is what a frame was
+  // timed at. Only plain text is made so: the stroke of a halo, and the turned names and logos, take a hair more ink on the processor.
+  const SPRITE_CTX = { willReadFrequently: true };
   const sprites = new Map();
   let spriteGen = 0;
   function clearSprites() {
@@ -197,7 +201,7 @@ const Paint = (() => {
     const cv = document.createElement('canvas');
     cv.width = Math.max(1, Math.ceil(cw * dpr));
     cv.height = Math.max(1, Math.ceil(ch * dpr));
-    const g = cv.getContext('2d');
+    const g = cv.getContext('2d', halo ? undefined : SPRITE_CTX);
     // Opaque black base -> A=255 everywhere so premultiplication is identity: R = text coverage, G = halo coverage.
     g.fillStyle = '#000';
     g.fillRect(0, 0, cv.width, cv.height);
