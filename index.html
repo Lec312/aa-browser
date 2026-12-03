@@ -121,8 +121,6 @@ i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-r
 /* the plan price: a small button with the price on it, so it reads as a figure, filled when a price is picked */
 #tierbtn { min-width: 3.9em; font-weight: 700; font-variant-numeric: tabular-nums; padding: 2px 6px }
 #cluster #tierbtn[aria-pressed="true"], #cluster #localbtn[aria-pressed="true"], #cluster #topcompare[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: Canvas }
-#barlocalbtn { border: 1px solid var(--edge); background: Canvas; font-weight: 600 }
-#barlocalbtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: Canvas }
 #apiseg { flex: none; border-color: var(--edge) }
 #apiseg .b { border: 0; font-weight: 600; padding-inline: 7px }
 #apiseg .b + .b { border-left: 1px solid var(--edge) }
@@ -543,7 +541,7 @@ section.scroll { padding: 2px 10px 8px }
   <input id="q" type="search" placeholder="Search  /" aria-label="Search models, creators or plans; commas mean or">
   <span id="apiseg" class="seg slide" role="group" aria-label="Which prices are shown"><button class="b" data-act="basis" data-id="sub" title="Sub only: hide the models priced at API rates (a lab with no plan near the price on the button beside it)">Sub</button><button class="b" data-act="basis" data-id="both" title="Both: every model, the API-priced ones ringed">Both</button><button class="b" data-act="basis" data-id="api" title="API only: show just the models priced at API rates">API</button></span>
   <button id="tierbtn" class="b" data-act="nexttier" title="Subscription plan on every lab: the plan nearest $200 a month. Click to cycle Top, $20, $100, $200">$200</button>
-  <button id="localbtn" class="b" data-act="localboth" title="Overlay your Local hardware speeds &amp; costs alongside API/Sub on charts and vertical bars (right-click to edit your rig)">+ Local</button>
+  <button id="localbtn" class="b" data-act="localon" title="Price open-weight models on your local hardware and show Local speeds alongside API/Sub (right-click to tune your rig)">Local</button>
   <button id="topcompare" class="b" popovertarget="compare" title="Compare models side-by-side: benchmarks, API/Sub speeds &amp; Local speeds (c)">Compare</button>
   <button id="trimbtn" class="b" data-act="toggle" data-id="trim" title="Fit the chart to the frontier: a dot far past its end goes to the edge of the chart with one arrow, the farther the dot the nearer the edge, and says how far. The vertical axis is never touched. Off: every dot where it belongs. Pinned dots always stay where they are">Edge outliers</button>
   <button id="filters" class="b" popovertarget="panel">Filters</button>
@@ -560,8 +558,7 @@ section.scroll { padding: 2px 10px 8px }
     </div>
     <div id="hudbottom" class="hud">
       <span id="kind" class="seg kind" role="group" aria-label="Chart type"><button class="b" data-act="kind" data-id="dots" title="Every model a dot, on two axes (v)">Dots</button><button class="b" data-act="kind" data-id="vert" title="Every model a vertical bar, best first from the left, sorted by the vertical metric (v)">Vertical</button><button class="b" data-act="kind" data-id="deck" title="Vertical bars with the benchmarks raised under them in three to five rows: click one and the bars change at once (v)">Expanded</button></span>
-      <span id="pricebars" class="seg kind" role="group" aria-label="Second set of bars over the vertical bars" hidden><button class="b" data-act="pricebars" data-id="sub_cost" title="A second set of bars over the first: each model's price per task on its plan, in the same column (click again to hide)">Sub $</button><button class="b" data-act="pricebars" data-id="cost" title="A second set of bars over the first: each model's price per task at the API list price, in the same column (click again to hide)">API $</button><button class="b" data-act="pricebars" data-id="speed" title="A second set of bars over the first: each model's output tokens per second (with + Local, shows API/Sub and Local tok/s side-by-side)">Tok/s</button></span>
-      <button id="barlocalbtn" class="b" data-act="localboth" hidden title="Show your Local hardware speed or cost beside each API/Sub bar on the same scale">+ Local</button>
+      <span id="pricebars" class="seg kind" role="group" aria-label="Second set of bars over the vertical bars" hidden><button class="b" data-act="pricebars" data-id="sub_cost" title="A second set of bars over the first: each model's price per task on its plan, in the same column (click again to hide)">Sub $</button><button class="b" data-act="pricebars" data-id="cost" title="A second set of bars over the first: each model's price per task at the API list price, in the same column (click again to hide)">API $</button><button class="b" data-act="pricebars" data-id="speed" title="A second set of bars over the first: each model's output tokens per second (with Local on, shows API/Sub and Local tok/s side-by-side)">Tok/s</button></span>
       <span id="zoomhint" aria-hidden="true">Ctrl + scroll to zoom</span>
       <span class="push"></span>
       <span id="xgroup">
@@ -727,7 +724,7 @@ section.scroll { padding: 2px 10px 8px }
     <small>Sub figures assume you use the whole monthly allowance, so they are the lowest you could pay. ≈ marks a share that is assumed, estimated or early.</small>
   </section>
   <section data-tab="local" id="locform" class="scroll" hidden>
-    <div class="lochead"><label title="Open-weight models that fit are priced at your electricity cost on every cost chart; ≈ marks these estimates"><input type="checkbox" data-loc="on"> Price open models on my hardware</label><small id="locsum"></small></div>
+    <div class="lochead"><label title="Price open-weight models at your local electricity cost and show Local speeds alongside API/Sub on speed charts &amp; Tok/s bars; ≈ marks estimates"><input type="checkbox" data-loc="on"> Price open models on my hardware</label><small id="locsum"></small></div>
     <div class="form">
       <span>Rig</span><span class="row2"><select id="locpreset" data-loc="preset" aria-label="GPU or computer"></select><select data-loc="count" class="narrow" aria-label="Number of GPUs" title="Several GPUs are taken to run tensor-parallel (vLLM, SGLang), each added card bringing about ¾ of one card's speed. LM Studio, Ollama and llama.cpp split a model's layers instead, so one reply runs at about one card's speed: lower Speed × in Tuning to match."><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option><option value="8">8×</option></select></span>
       <span>RAM</span><span class="row2"><input type="number" step="16" min="0" data-loc="ram" aria-label="System RAM in GB" title="System memory a model can spill into when it does not fit on the GPU, the way people run gpt-oss-120b on one card. Unified memory (a Mac) has none to spare."><span class="unit">GB system memory</span></span>

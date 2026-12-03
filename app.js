@@ -303,7 +303,6 @@ const DEFAULT = {
   bars: false,  // the large chart as bars, sorted by the vertical metric, instead of dots
   vert: false,  // the bars stand up, left to right, instead of lying in a list (only with bars)
   priceBars: 'sub_cost',  // standing bars, not raised: a second set over them, each model's price or speed in the same column ('sub_cost', 'cost', 'speed' or '' for none)
-  localBoth: false,  // overlay Local speeds & costs alongside API/Sub on charts and vertical bars
   tx: ['sub_cost', 'cost', 'time', 'speed', 'price_in', 'price_out', 'out_tokens', 'ctx', 'openness', 'params'], ty: ['ii'],
   cols: ['ii', 'eci', 'sub_cost', 'cost', 'sub_x', 'plan', 'time', 'speed', 'price_in', 'price_out', 'ctx', 'hle_d', 'tb41', 'gdpval'],
   sort: 'ii', dir: -1,
@@ -1063,8 +1062,8 @@ const number = (r, k) => reader(k)(r);
 const read = keys => JSON.stringify(keys.map(k => S[k]));
 const FILTERS = ['q', 'open', 'reasoning', 'latest', 'retired', 'priced', 'apiOnly', 'mine', 'plans', 'tier', 'pinnedOnly', 'pins', 'ranges', 'labs', 'labsOnly', 'hidden'];
 const STAGE = [...FILTERS, 'compare', 'efforts', 'lines', 'view'];  // what decides the rows each chart is drawn from
-const SHOWN = ['xscale', 'yscale', 'trim', 'frontier', 'labels', 'lines', 'localBoth'];  // with the zoom, the rest of what the large chart reads
-const LOCAL_TWIN = { speed: 'local_tps', sub_tps: 'local_tps', speed_max: 'local_tps', time: 'local_time', sub_cost: 'local_cost', cost: 'local_cost', price_out: 'local_price' };
+const SHOWN = ['xscale', 'yscale', 'trim', 'frontier', 'labels', 'lines'];  // with the zoom, the rest of what the large chart reads
+const LOCAL_SPEED_TWIN = { speed: 'local_tps', sub_tps: 'local_tps', speed_max: 'local_tps', time: 'local_time' };  // speed/time axes overlay Local alongside API/Sub when Local is on (cost axes swap directly)
 
 // Sizes are kept as the page last reported them. Asking the page for one after anything has been written makes the
 // browser lay all of it out on the spot, so drawing never asks: a ResizeObserver says when one has really changed.
@@ -1080,10 +1079,10 @@ function takeDims() {  // 0 if no size moved, 2 if the large chart's own did, 1 
 
 // A small chart is drawn again only when what it shows may have changed. Its key is the state that can change
 // it: all of S but what only the large chart, the table or the grid's own layout read, and the chart's size.
-const NOT_IN_SMALL = new Set(['view', 'x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'localBoth', 'cols', 'sort', 'dir', 'tab', 'find', 'fam', 'bx', 'ebx', 'own',
+const NOT_IN_SMALL = new Set(['view', 'x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'cols', 'sort', 'dir', 'tab', 'find', 'fam', 'bx', 'ebx', 'own',
   'splits', 'allBench', 'tx', 'ty', 'expanded', 'split']);
 const SMALL = Object.keys(DEFAULT).filter(k => !NOT_IN_SMALL.has(k));
-const smallKey = size => JSON.stringify([size, $('app').dataset.sheet, SMALL.map(k => S[k])]);
+const smallKey = size => JSON.stringify([dataVersion, size, $('app').dataset.sheet, SMALL.map(k => S[k])]);
 
 // the drawing of one chart: its scene, and what hovering and clicking need to know about it
 function chartOf(x, y, big, { size, zoom = big ? S.zoom : null, key }) {
@@ -1101,8 +1100,8 @@ function chartOf(x, y, big, { size, zoom = big ? S.zoom : null, key }) {
     points = points.filter(p => keep.has(p) || S.pins.includes(p.r.slug));
   }
   let localTwins = null;
-  if (big && S.localBoth && (LOCAL_TWIN[x] || LOCAL_TWIN[y])) {
-    const lxKey = LOCAL_TWIN[x], lyKey = LOCAL_TWIN[y];
+  if (big && L.on && (LOCAL_SPEED_TWIN[x] || LOCAL_SPEED_TWIN[y])) {
+    const lxKey = LOCAL_SPEED_TWIN[x], lyKey = LOCAL_SPEED_TWIN[y];
     const atLX = lxKey ? reader(lxKey) : null, atLY = lyKey ? reader(lyKey) : null;
     localTwins = new Map();
     for (const p of points) {
@@ -1367,7 +1366,7 @@ function drawBars(x, y) {
   const way = c => c.low || c.f === 'd' ? -1 : 1, twin = !!cx.scale && cx.scale === cy.scale;
   const front = new Set(comparing() || twin ? [] : Chart.frontier(points.filter(p => Number.isFinite(p.x)), way(cx), way(cy)).map(p => p.r));
   const list = points.filter(p => base.has(p.r) || front.has(p.r)).sort((a, b) => (b.y - a.y) * (cy.low ? -1 : 1));
-  const mainLocalKey = vert && S.localBoth ? LOCAL_TWIN[y] : '', atMainLocal = mainLocalKey ? reader(mainLocalKey) : null;
+  const mainLocalKey = vert && L.on ? LOCAL_SPEED_TWIN[y] : '', atMainLocal = mainLocalKey ? reader(mainLocalKey) : null;
   const mainLocals = atMainLocal ? list.map(p => p.r.localFit ? atMainLocal(p.r) : NaN) : [];
   const values = [...list.map(p => p.y), ...mainLocals.filter(Number.isFinite)];
   const top = Math.max(...values), bottom = Math.min(...values), floor = Math.min(0, bottom);
@@ -1398,7 +1397,7 @@ function drawBars(x, y) {
   const isSpeedBar = priceKey === 'speed';
   const atPrice = !priceKey ? null : isSpeedBar ? r => S.priced && Number.isFinite(r.sub_tps) ? r.sub_tps : r.speed : reader(priceKey);
   const showPrice = r => isSpeedBar ? show(r, S.priced && Number.isFinite(r.sub_tps) ? 'sub_tps' : 'speed') : show(r, priceKey);
-  const local2Key = priceKey && S.localBoth ? LOCAL_TWIN[priceKey] : '', atLocal2 = local2Key ? reader(local2Key) : null;
+  const local2Key = priceKey && L.on ? LOCAL_SPEED_TWIN[priceKey] : '', atLocal2 = local2Key ? reader(local2Key) : null;
   const prices = atPrice ? list.map(p => atPrice(p.r)) : [];
   const local2s = atLocal2 ? list.map(p => p.r.localFit ? atLocal2(p.r) : NaN) : [];
   const shown = [...prices, ...local2s].filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
@@ -2121,7 +2120,7 @@ function have(pool, x, y) {  // how many rows have both values, counted only up 
 }
 // The grid depends on all of S but what only the large chart, the table or the dock's size read. While that and
 // its place are as they were (stepping charts, labels, effort lines, zoom), only the highlight can have changed.
-const NOT_IN_GRID = new Set(['x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'localBoth', 'cols', 'sort', 'dir', 'view', 'expanded']);
+const NOT_IN_GRID = new Set(['x', 'y', 'zoom', 'labels', 'bars', 'vert', 'priceBars', 'cols', 'sort', 'dir', 'view', 'expanded']);
 let gridKey = '';  // cleared when the window is resized
 let tileAt = new Map(), marked = [];  // `x y` -> the tiles showing that chart, and the ones now marked as the large chart's
 const tileKey = (x, y) => x + '\u0001' + y;
@@ -2594,7 +2593,10 @@ const RING = '<svg class="ring" width="12" height="12" viewBox="0 0 12 12" aria-
 const hostOf = url => { const t = url.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/$/, ''); return t.length <= 30 ? t : t.split('/')[0]; };
 // the plan a Subscription figure is on, or the API it falls back to: its name and fee, who sells it, and where
 function planBlock(r) {
-  if (r.localUsed) return `<div class="plan"><span>Local</span><span>${esc(L.name)}</span></div><small class="sold">${esc(r.localNote.replace(/^Local · /, ''))}</small>`;
+  if (r.localUsed) {
+    const apiRef = r._api?.cost > 0 ? ` · API ${FMT.$(r._api.cost)}/task` : '';
+    return `<div class="plan"><span>Local</span><span>${esc(L.name)}</span></div><small class="sold">${esc(r.localNote.replace(/^Local · /, '') + apiRef)}</small>`;
+  }
   if (!r.plan) return `<div class="plan api"><span>${RING}Priced at</span><span>API rates</span></div><small class="sold">${esc(r.planNote.startsWith('No plan near') ? r.planNote.replace(/: .*/, '') : 'No plan covers it')}: pay per token at the API list price</small>`;
   const [, by, url, owner] = sellerOf(r.plan) ?? [], lab = extra.plans[extra.plan[r.slug]]?.lab;
   return `<div class="plan"><span>Plan</span><span>${esc(r.plan)}${r.sub_fee ? ` · $${+r.sub_fee.toFixed(2)}/mo` : ''}</span></div>`
@@ -2609,8 +2611,8 @@ function tooltip(event) {
   UX.trace(host, drawing, hit?.r, { number, mark: markOf, tier: r => r.tier && `(${r.tier})` });
   if (!hit) return;
   const r = hit.r, keys = hoverKeys(drawing.x, drawing.y).filter(k => r[k] !== undefined);
-  if ((S.localBoth || S.priceBars === 'speed' || hit.localTwin) && r.local_tps !== undefined && !keys.includes('local_tps')) keys.push('local_tps');
-  if ((S.localBoth || S.priceBars === 'speed' || hit.localTwin) && r.speed !== undefined && !keys.includes('speed')) keys.push('speed');
+  if ((L.on || S.priceBars === 'speed' || hit.localTwin) && r.local_tps !== undefined && !keys.includes('local_tps')) keys.push('local_tps');
+  if ((L.on || S.priceBars === 'speed' || hit.localTwin) && r.speed !== undefined && !keys.includes('speed')) keys.push('speed');
   const notes = new Set(keys.map(k => caveat(r, k)).filter(note => note && !note.endsWith(API_RATES) && !note.startsWith('Local · ')));  // the plan/local block already says this
   const planned = keys.some(isPlan) || (r.localUsed && keys.some(isCostCol)), rows = planned ? keys.filter((k, i) => i < 2 || k !== 'sub_fee') : keys;  // the plan's block gives its fee
   // against the dot pinned last (or the one before it, when this is it), what going to this one takes, on the chart's two axes
@@ -2618,9 +2620,9 @@ function tooltip(event) {
   const [vx, vy] = [reader(drawing.x), reader(drawing.y)];
   const versus = base && [vx(base), vy(base), vx(r), vy(r)].every(Number.isFinite)
     ? `<div class="vs"><span>from ${esc(base.name)}</span><span>${esc(Chart.deltaText({ x: vx(base), y: vy(base) }, { x: vx(r), y: vy(r) }, COL.get(drawing.x), COL.get(drawing.y)))}</span></div>` : '';
-  const locVsApi = r.local_tps > 0 && r.speed > 0 && (S.localBoth || S.priceBars === 'speed' || hit.localTwin || drawing.x === 'speed' || drawing.y === 'speed')
+  const locVsApi = r.local_tps > 0 && r.speed > 0 && (L.on || S.priceBars === 'speed' || hit.localTwin || drawing.x === 'speed' || drawing.y === 'speed')
     ? `<div class="vs"><span>Local vs API speed</span><span>${(r.local_tps / r.speed).toFixed(2)}× (${show(r, 'local_tps')} vs ${show(r, 'speed')})</span></div>` : '';
-  const locBlock = (hit.localTwin || (S.localBoth && r.localFit && !r.localUsed)) && r.localNote
+  const locBlock = (hit.localTwin || (L.on && r.localFit && !planned)) && r.localNote
     ? `<div class="plan"><span>Local</span><span>${esc(L.name)}</span></div><small class="sold">${esc(r.localNote.replace(/^Local · /, ''))}</small>` : '';
   const lines = rows.map((k, i) => `<div${i < 2 ? ' class="main"' : ''}><span>${esc(label(k))}</span><span>${esc(show(r, k))}</span></div>`);
   tip.innerHTML = `<b>${markIcon(r)}${esc(r.name)}${hit.localTwin ? ' · Local' : ''}</b><small>${esc(r.creator)}${r.old ? ' · retired' : ''}</small>`
@@ -2951,7 +2953,6 @@ function renderCompareSheet() {
     + `<select data-loc="prec" aria-label="Local quantization">${[...precOpts, ...(hasPrec ? [] : [[L.prec, L.prec]])].map(([v, lbl]) => `<option value="${esc(v)}"${L.prec === v ? ' selected' : ''}>${esc(lbl)}</option>`).join('')}</select>`
     + `<span class="rig-meta">${L.vram} GB VRAM${L.ram > 0 ? ` · ${L.ram} GB RAM` : ' · Unified'} · ${Math.round(L.watts)}W @ ${L.cents}¢/kWh${calibNote ? ` · ${esc(calibNote)}` : ''}</span>`
     + `<span class="push"></span>`
-    + `<button class="b boxed" data-act="localboth" aria-pressed="${S.localBoth}" title="Overlay Local speeds &amp; costs alongside API/Sub on the chart above">+ Local on chart</button>`
     + `<button class="b boxed" data-act="cmprigedit" title="Configure VRAM, bandwidth, speculative decoding, power &amp; calibration in Filters → Local">Tune rig…</button>`);
 
   // 3) Body: empty picker OR full side-by-side comparison
@@ -3239,7 +3240,7 @@ for (const [id, opener] of [['panel', 'filters'], ['views', 'viewmenu'], ['compa
   const search = { compare: 'mfind', panel: 'modelfind' }[id];
   if (search && $(search).offsetParent && matchMedia('(hover: hover)').matches) $(search).focus();
 });
-for (const id of ['localbtn', 'barlocalbtn']) $(id)?.addEventListener('contextmenu', e => {
+$('localbtn')?.addEventListener('contextmenu', e => {
   e.preventDefault();
   panelTabNext = 'local';
   $('panel').showPopover();
@@ -3443,16 +3444,17 @@ const closeView = () => { if ($('viewpop').matches(':popover-open')) $('viewpop'
 const ACTIONS = {  // returning false means nothing changed yet
   view: () => { Object.assign(S, { view: S.view === 'table' ? 'graphs' : 'table', expanded: false }); },
   pricebars: el => { S.priceBars = S.priceBars === el.dataset.id ? '' : el.dataset.id; },
-  localboth: () => { S.localBoth = !S.localBoth; },
+  localon: () => { L.on = !L.on; saveLocal(); applyPlans(); drawLocal(); later(() => UX.flash($('localbtn'))); },
   opencmp: () => { closeComparePop(); Object.assign(S, { view: S.view === 'compare' ? 'graphs' : 'compare', expanded: false }); },
   cmplocal: () => {
     closeComparePop();
-    Object.assign(S, { view: 'compare', expanded: false, localBoth: true, x: 'speed', bx: 'speed' });
+    if (!L.on) { L.on = true; saveLocal(); applyPlans(); drawLocal(); }
+    Object.assign(S, { view: 'compare', expanded: false, x: 'speed', bx: 'speed' });
     if (S.bars && S.vert) S.priceBars = 'speed';
   },
   closecmp: () => { Object.assign(S, { view: 'graphs', expanded: false }); },
-  cmpbars: () => { Object.assign(S, { bars: true, vert: true, expanded: false, priceBars: 'speed', localBoth: true, x: 'speed', bx: 'speed' }); },
-  cmpdots: () => { Object.assign(S, { bars: false, vert: false, expanded: false, localBoth: true, x: 'speed', bx: 'speed', zoom: null }); },
+  cmpbars: () => { if (!L.on) { L.on = true; saveLocal(); applyPlans(); drawLocal(); } Object.assign(S, { bars: true, vert: true, expanded: false, priceBars: 'speed', x: 'speed', bx: 'speed' }); },
+  cmpdots: () => { if (!L.on) { L.on = true; saveLocal(); applyPlans(); drawLocal(); } Object.assign(S, { bars: false, vert: false, expanded: false, x: 'speed', bx: 'speed', zoom: null }); },
   cmpbench: el => { S.y = el.dataset.id; S.zoom = null; },
   cmpcat: el => { cmpCat = el.dataset.id; renderCompareSheet(); return false; },
   cmpshared: () => { cmpShared = !cmpShared; renderCompareSheet(); return false; },
@@ -3705,7 +3707,7 @@ document.addEventListener('keydown', e => {
 // Whatever has just changed flashes, so the eye finds it; the first drawing is quiet. What it adds to the page
 // (a flash, the strip following the chart) is done at the start of the next frame, with the rest of what the frame draws.
 let before = null, beforeText = '';
-const WATCHED = ['compare', 'labs', 'labsOnly', 'hidden', 'trim', 'x', 'y', 'xscale', 'yscale', 'tier', 'priced', 'apiOnly', 'localBoth', 'bars', 'vert', 'priceBars', 'pins', 'tab', 'tx', 'ty', 'cols', 'sort', 'dir'];
+const WATCHED = ['compare', 'labs', 'labsOnly', 'hidden', 'trim', 'x', 'y', 'xscale', 'yscale', 'tier', 'priced', 'apiOnly', 'bars', 'vert', 'priceBars', 'pins', 'tab', 'tx', 'ty', 'cols', 'sort', 'dir'];
 let afterwards = new Set(), afterFrame = 0;  // a function asked for twice in a frame is run once
 const later = run => { afterwards.add(run); afterFrame ||= requestAnimationFrame(() => { const todo = afterwards; afterwards = new Set(); afterFrame = 0; todo.forEach(f => f()); }); };
 function announce(count) {
@@ -3725,7 +3727,6 @@ function announce(count) {
     picked(now) !== picked(was) && '#hidenote', now.trim && !was.trim && '#trimnote',
     now.x !== was.x && '#xbtn', now.y !== was.y && '#ybtn', count !== was.count && '#count',
     now.xscale !== was.xscale && '#scalex', now.yscale !== was.yscale && '#scaley', now.tier !== was.tier && '#tierbtn', (now.apiOnly !== was.apiOnly || now.priced !== was.priced) && '#apiseg', (now.bars !== was.bars || now.vert !== was.vert) && '#kind',
-    now.localBoth !== was.localBoth && '#localbtn', now.localBoth !== was.localBoth && '#barlocalbtn',
     now.pins.length > was.pins.length && '#pinchip', now.tab !== was.tab && at('#tabs', 'id', now.tab),
     ...joined.map(model => at('#legend', 'chip', model)),
     ...['x', 'y'].flatMap(a => added('t' + a).map(k => at('#subbar', 'chip', `${a} ${k}`))),
@@ -3759,16 +3760,16 @@ const measure = (name, start, detail) => performance.measure(name, { start, deta
 // the toggles, the chart type and the cost choice show the state; only a change to it, or to the buttons themselves, rewrites them
 let menuKey = '';
 function syncMenu(chosen) {
-  const key = read(['labels', 'trim', 'frontier', 'lines', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'localBoth', 'view', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + L.name + written.get($('subbar'));
+  const key = read(['labels', 'trim', 'frontier', 'lines', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'view', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + L.on + L.name + written.get($('subbar'));
   if (key === menuKey) return;
   menuKey = key;
   // the plan price button: what every lab is priced on, and what the next click gives
   setText($('tierbtn'), S.tier ? '$' + S.tier : '$ top');
   setAttr($('tierbtn'), 'aria-pressed', S.tier > 0);
   setTitle($('tierbtn'), `Subscription plan on every lab: ${S.tier ? `the plan nearest $${S.tier} a month` : 'its own top plan, up to $200 a month'}. Click for ${nextTier() ? `$${nextTier()}` : 'each lab\'s top plan'} (Filters, under Sub plans, has the rest)`);
-  setAttr($('localbtn'), 'aria-pressed', S.localBoth);
-  setText($('localbtn'), S.localBoth ? 'Local ON' : '+ Local');
-  setTitle($('localbtn'), `Local rig: ${L.name}. Click to ${S.localBoth ? 'hide' : 'overlay'} Local speeds & costs alongside API/Sub on charts and vertical bars · right-click to tune your rig`);
+  setAttr($('localbtn'), 'aria-pressed', L.on);
+  setText($('localbtn'), L.on ? 'Local ON' : 'Local');
+  setTitle($('localbtn'), `Local rig: ${L.name}. ${L.on ? 'ON: open models use local electricity pricing and speed charts/Tok/s bars show Local alongside API/Sub.' : 'Click to price open models on your local hardware and show Local speeds alongside API/Sub.'} Right-click to tune your rig`);
   setAttr($('topcompare'), 'aria-pressed', chosen > 0 || S.view === 'compare');
   setText($('topcompare'), chosen ? `Compare ${chosen}` : 'Compare');
   for (const el of $('apiseg').children) setAttr(el, 'aria-pressed', el.dataset.id === basisOf());
@@ -3785,9 +3786,6 @@ function syncMenu(chosen) {
   for (const el of $('kind').children) setAttr(el, 'aria-pressed', el.dataset.id === kindNow());
   const showPriceBars = S.bars && S.vert && !S.expanded && S.view !== 'table';
   setHidden($('pricebars'), !showPriceBars);  // only standing bars with room over them have a second set
-  setHidden($('barlocalbtn'), !(S.bars && S.vert && S.view !== 'table'));
-  setAttr($('barlocalbtn'), 'aria-pressed', S.localBoth);
-  setText($('barlocalbtn'), S.localBoth ? 'Local ON' : '+ Local');
   for (const el of $('pricebars').children) setAttr(el, 'aria-pressed', el.dataset.id === S.priceBars);
   for (const el of document.querySelectorAll('#costrow [data-act="cost"]')) setAttr(el, 'aria-pressed', el.dataset.id === S.bx);
   syncLiveUi();
