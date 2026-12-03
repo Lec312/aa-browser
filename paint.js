@@ -52,178 +52,18 @@ const Paint = (() => {
   // W_POS = 32 rad/s: snappy (~83% at 100ms, 95% at 150ms, 99.5% at 240ms), zero initial velocity spike,
   // rich physical 1x motion blur, and exact C1 curved redirection on mid-flight interruptions.
   const W_POS = 32, W_PROP = 40;
-  // Optional Studio curve override (null during normal interactive browsing = zero overhead).
-  let activeCurve = null;
-
-  function evalSpringNorm(u, omega, zeta) {
-    // Time-normalize to BenchHub's 0.28s reference settle window so a spring ALWAYS spans the full
-    // chosen transition duration `dur` cleanly (never finishes at 25% and sits idle for 75%).
-    const t = Math.max(0, u * 0.28);
-    if (t <= 0) return 0;
-    const w = Math.max(4, omega || W_POS), z = Math.max(0.15, zeta ?? 1);
-    if (z >= 0.999) {
-      const e = Math.exp(-w * t);
-      return 1 - (1 + w * t) * e;
-    }
-    const wd = w * Math.sqrt(1 - z * z), zw = z * w, e = Math.exp(-zw * t);
-    return 1 - e * (Math.cos(wd * t) + (zw / wd) * Math.sin(wd * t));
-  }
-
-  function compileSingleCurve(spec, fallbackDur = 0.5) {
-    if (!spec) return null;
-    const dur = Math.max(0.05, Number(spec.dur) || fallbackDur);
-    const delay = Math.max(0, Number(spec.delay) || 0);
-    const type = spec.type || 'spring';
-    if (type === 'linear') {
-      return {
-        type, dur, delay,
-        eval: t => unit((t - delay) / dur),
-        vel: t => (t >= delay && t <= delay + dur ? 1 / dur : 0),
-      };
-    }
-    if (type === 'spring') {
-      const omega = Math.max(4, Number(spec.omega) || W_POS);
-      const zeta = Math.max(0.15, Math.min(2.0, Number(spec.zeta) || 1.0));
-      const endVal = evalSpringNorm(1, omega, zeta);
-      const scale = Math.abs(endVal) > 1e-4 ? 1 / endVal : 1;
-      const evalAt = t => {
-        const lt = t - delay;
-        if (lt <= 0) return 0;
-        if (lt >= dur) return 1;
-        return evalSpringNorm(lt / dur, omega, zeta) * scale;
-      };
-      return {
-        type, dur, delay, omega, zeta,
-        eval: evalAt,
-        vel: t => {
-          const dt = 1e-4;
-          return (evalAt(t + dt) - evalAt(t - dt)) / (2 * dt);
-        },
-      };
-    }
-    if (type === 'bezier') {
-      const [x1 = 0.16, y1 = 0.84, x2 = 0.24, y2 = 1] = spec.p || [];
-      const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
-      const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
-      const at = (a, b, c, s) => ((a * s + b) * s + c) * s;
-      const dAt = (a, b, c, s) => (3 * a * s + 2 * b) * s + c;
-      const solve = x => {
-        if (x <= 0) return 0;
-        if (x >= 1) return 1;
-        let s = x;
-        for (let i = 0; i < 8; i++) {
-          const err = at(ax, bx, cx, s) - x, sl = dAt(ax, bx, cx, s);
-          if (Math.abs(err) < 1e-6 || Math.abs(sl) < 1e-6) break;
-          s = clamp(s - err / sl, 0, 1);
-        }
-        return s;
-      };
-      return {
-        type, dur, delay, p: [x1, y1, x2, y2],
-        eval: t => {
-          const u = (t - delay) / dur;
-          if (u <= 0) return 0;
-          if (u >= 1) return 1;
-          return at(ay, by, cy, solve(u));
-        },
-        vel: t => {
-          const u = (t - delay) / dur;
-          if (u <= 0 || u >= 1) return 0;
-          const s = solve(u), dx = dAt(ax, bx, cx, s), dy = dAt(ay, by, cy, s);
-          return Math.abs(dx) > 1e-5 ? (dy / dx) / dur : 0;
-        },
-      };
-    }
-    // Multi-knot Piecewise Cubic Hermite / Catmull-Rom Spline
-    const raw = Array.isArray(spec.knots) && spec.knots.length >= 2
-      ? spec.knots.map(k => ({ t: clamp(Number(k.t) || 0, 0, 1), v: Number(k.v) || 0, m: Number.isFinite(k.m) ? k.m : null }))
-      : [{ t: 0, v: 0, m: null }, { t: 0.35, v: 0.78, m: null }, { t: 1, v: 1, m: null }];
-    raw.sort((a, b) => a.t - b.t);
-    raw[0].t = 0; raw[raw.length - 1].t = 1;
-    // Deduplicate colliding knot times cleanly
-    const ks = [raw[0]];
-    for (let i = 1; i < raw.length; i++) {
-      if (raw[i].t - ks[ks.length - 1].t < 0.002 && i < raw.length - 1) continue;
-      ks.push(raw[i]);
-    }
-    const n = ks.length;
-    const ms = new Array(n).fill(0);
-    const monotone = !!spec.monotone;
-    for (let i = 0; i < n; i++) {
-      if (ks[i].m !== null) { ms[i] = ks[i].m; continue; }
-      if (i === 0) ms[i] = (ks[1].v - ks[0].v) / Math.max(1e-4, ks[1].t - ks[0].t);
-      else if (i === n - 1) ms[i] = (ks[n - 1].v - ks[n - 2].v) / Math.max(1e-4, ks[n - 1].t - ks[n - 2].t);
-      else ms[i] = (ks[i + 1].v - ks[i - 1].v) / Math.max(1e-4, ks[i + 1].t - ks[i - 1].t);
-    }
-    if (monotone) {
-      for (let i = 0; i < n - 1; i++) {
-        const dt = Math.max(1e-4, ks[i + 1].t - ks[i].t), d = (ks[i + 1].v - ks[i].v) / dt;
-        if (Math.abs(d) < 1e-6) { ms[i] = ms[i + 1] = 0; continue; }
-        const a = ms[i] / d, b = ms[i + 1] / d, h = Math.hypot(a, b);
-        if (h > 3) { const f = 3 / h; ms[i] *= f; ms[i + 1] *= f; }
-      }
-    }
-    const segOf = u => {
-      let lo = 0, hi = n - 2;
-      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (ks[mid].t <= u) lo = mid; else hi = mid - 1; }
-      return lo;
-    };
-    return {
-      type: 'spline', dur, delay, knots: ks, slopes: ms,
-      eval: t => {
-        const u = (t - delay) / dur;
-        if (u <= 0) return ks[0].v;
-        if (u >= 1) return ks[n - 1].v;
-        const i = segOf(u), k0 = ks[i], k1 = ks[i + 1], dt = Math.max(1e-5, k1.t - k0.t), s = (u - k0.t) / dt;
-        const s2 = s * s, s3 = s2 * s;
-        return (2 * s3 - 3 * s2 + 1) * k0.v + (s3 - 2 * s2 + s) * dt * ms[i]
-          + (-2 * s3 + 3 * s2) * k1.v + (s3 - s2) * dt * ms[i + 1];
-      },
-      vel: t => {
-        const u = (t - delay) / dur;
-        if (u <= 0 || u >= 1) return 0;
-        const i = segOf(u), k0 = ks[i], k1 = ks[i + 1], dt = Math.max(1e-5, k1.t - k0.t), s = (u - k0.t) / dt;
-        const s2 = s * s;
-        const dvds = (6 * s2 - 6 * s) * k0.v + (3 * s2 - 4 * s + 1) * dt * ms[i]
-          + (-6 * s2 + 6 * s) * k1.v + (3 * s2 - 2 * s) * dt * ms[i + 1];
-        return (dvds / dt) / dur;
-      },
-    };
-  }
-
-  function compileCurve(spec) {
-    if (!spec) return null;
-    const base = compileSingleCurve(spec, spec.dur || 0.6);
-    const ch = spec.channels || {};
-    const marks = ch.marks ? compileSingleCurve(ch.marks, base.dur) : base;
-    const axes = ch.axes ? compileSingleCurve(ch.axes, base.dur) : marks;
-    const fades = ch.fades ? compileSingleCurve(ch.fades, base.dur) : null;
-    const hud = ch.hud ? compileSingleCurve(ch.hud, Math.min(0.45, base.dur)) : base;
-    const totalDur = Math.max(marks.delay + marks.dur, axes.delay + axes.dur, fades ? fades.delay + fades.dur : 0, base.dur);
-    return { base, marks, axes, fades, hud, dur: totalDur, fadeScale: 0.28 / Math.max(0.08, totalDur) };
-  }
-
   const spNew = (cur, target, vel = 0, w = W_POS) => {
     const c1 = cur - target;
     if (Math.abs(c1) < 0.08 && Math.abs(vel) < 1.5) return null;
-    return { c1, c2: vel + w * c1, from: cur };
+    return { c1, c2: vel + w * c1 };
   };
-  const spVal = (target, sp, t, w = W_POS, ch = 'marks') => {
+  const spVal = (target, sp, t, w = W_POS) => {
     if (!sp) return target;
-    if (activeCurve) {
-      const c = ch === 'axes' ? activeCurve.axes : activeCurve.marks;
-      const from = sp.from ?? (target + sp.c1);
-      return from + (target - from) * c.eval(t);
-    }
     if (t <= 0) return target + sp.c1;
     return target + (sp.c1 + sp.c2 * t) * Math.exp(-w * t);
   };
-  const spVel = (sp, t, w = W_POS, ch = 'marks') => {
+  const spVel = (sp, t, w = W_POS) => {
     if (!sp) return 0;
-    if (activeCurve) {
-      const c = ch === 'axes' ? activeCurve.axes : activeCurve.marks;
-      return -sp.c1 * c.vel(t);
-    }
     if (t <= 0) return sp.c2 - w * sp.c1;
     return (sp.c2 - w * (sp.c1 + sp.c2 * t)) * Math.exp(-w * t);
   };
@@ -232,36 +72,26 @@ const Paint = (() => {
   const spBNew = (cur, target, vel = 0) => {
     const c1 = cur - target;
     if (Math.abs(c1) < 0.08 && Math.abs(vel) < 1.5) return null;
-    return { c1, c2: (vel + ZW_BAR * c1) / WD_BAR, from: cur };
+    return { c1, c2: (vel + ZW_BAR * c1) / WD_BAR };
   };
   const spBVal = (target, sp, t) => {
     if (!sp) return target;
-    if (activeCurve) {
-      const from = sp.from ?? (target + sp.c1);
-      return from + (target - from) * activeCurve.marks.eval(t);
-    }
     if (t <= 0) return target + sp.c1;
     return target + Math.exp(-ZW_BAR * t) * (sp.c1 * Math.cos(WD_BAR * t) + sp.c2 * Math.sin(WD_BAR * t));
   };
   const spBVel = (sp, t) => {
     if (!sp) return 0;
-    if (activeCurve) return -sp.c1 * activeCurve.marks.vel(t);
     if (t <= 0) return WD_BAR * sp.c2 - ZW_BAR * sp.c1;
     const e = Math.exp(-ZW_BAR * t), cs = Math.cos(WD_BAR * t), sn = Math.sin(WD_BAR * t);
     return e * ((WD_BAR * sp.c2 - ZW_BAR * sp.c1) * cs - (WD_BAR * sp.c1 + ZW_BAR * sp.c2) * sn);
   };
   // Asymmetric choreography curves (t in seconds):
   // Exiting elements clear early (0..85ms); entering elements arrive as surviving elements settle.
-  const fadeT = t => {
-    if (!activeCurve) return t;
-    if (activeCurve.fades) return unit(activeCurve.fades.eval(t)) * 0.28;
-    return t * activeCurve.fadeScale;
-  };
-  const leaveAt = t => 1 - sstep(0.0, 0.085, fadeT(t));
-  const enterLineAt = t => sstep(0.025, 0.140, fadeT(t));
-  const enterDotAt = t => sstep(0.030, 0.155, fadeT(t));
-  const enterDotRAt = t => 0.45 + 0.55 * (1 - Math.pow(1 - unit((fadeT(t) - 0.030) / 0.145), 3));
-  const enterLabelAt = t => sstep(0.048, 0.168, fadeT(t));
+  const leaveAt = t => 1 - sstep(0.0, 0.085, t);
+  const enterLineAt = t => sstep(0.025, 0.140, t);
+  const enterDotAt = t => sstep(0.030, 0.155, t);
+  const enterDotRAt = t => 0.45 + 0.55 * (1 - Math.pow(1 - unit((t - 0.030) / 0.145), 3));
+  const enterLabelAt = t => sstep(0.048, 0.168, t);
 
   // ---- Page colours (read once per theme) ----
   const night = matchMedia('(prefers-color-scheme: dark)');
@@ -2013,9 +1843,6 @@ const Paint = (() => {
       canvas._gl = false;
       return paint2D(canvas, scene, now, ov);
     }
-    const prevCurve = activeCurve;
-    if (ov) activeCurve = ov.curve ?? null;
-    try {
     const gl = st.gl, dark = ov?.dark ?? night.matches, pal = ov?.dark !== undefined ? paletteFor(dark) : colours();
     const dpr = ov?.dpr ?? (devicePixelRatio || 1), n = dark ? 1 : 0, fontScale = ov?.labelScale ?? 1;
     const bgL = lin(pal.bg), textL = lin(pal.text), dimL = lin(pal.dim), gridL = lin(pal.grid), accL = lin(pal.accent), blackL = [0, 0, 0], frontL = dark ? lin('#fff') : textL;
@@ -2251,15 +2078,15 @@ const Paint = (() => {
       const lwGrid = 0.5 / dpr;
       for (const g of scene.gridX) {
         const gs = run.gridX.get(g.key);
-        const x0 = moving && gs?.sp ? spVal(g.at, gs.sp, t0s, W_POS, 'axes') : crisp(g.at);
-        const x1 = moving && gs?.sp ? spVal(g.at, gs.sp, t1s, W_POS, 'axes') : crisp(g.at);
+        const x0 = moving && gs?.sp ? spVal(g.at, gs.sp, t0s, W_POS) : crisp(g.at);
+        const x1 = moving && gs?.sp ? spVal(g.at, gs.sp, t1s, W_POS) : crisp(g.at);
         const a0 = moving && gs?.born ? enterLineAt(t0s) : 1, a1 = moving && gs?.born ? enterLineAt(t1s) : 1;
         if (a0 > 0.001 || a1 > 0.001) lc = pushLine(st, st.lineArr, lc, x0, a.t, x0, a.t + a.h, x1, a.t, x1, a.t + a.h, gridL, a0, a1, lwGrid, 0, 0, 0, 0);
       }
       for (const g of scene.gridY) {
         const gs = run.gridY.get(g.key);
-        const y0 = moving && gs?.sp ? spVal(g.at, gs.sp, t0s, W_POS, 'axes') : crisp(g.at);
-        const y1 = moving && gs?.sp ? spVal(g.at, gs.sp, t1s, W_POS, 'axes') : crisp(g.at);
+        const y0 = moving && gs?.sp ? spVal(g.at, gs.sp, t0s, W_POS) : crisp(g.at);
+        const y1 = moving && gs?.sp ? spVal(g.at, gs.sp, t1s, W_POS) : crisp(g.at);
         const a0 = moving && gs?.born ? enterLineAt(t0s) : 1, a1 = moving && gs?.born ? enterLineAt(t1s) : 1;
         if (a0 > 0.001 || a1 > 0.001) lc = pushLine(st, st.lineArr, lc, a.l, y0, a.l + a.w, y0, a.l, y1, a.l + a.w, y1, gridL, a0, a1, lwGrid, 0, 0, 0, 0);
       }
@@ -2268,14 +2095,14 @@ const Paint = (() => {
           const dt0 = g.age0 + t0s, dt1 = g.age0 + t1s;
           const a0 = g.a0 * leaveAt(dt0), a1 = g.a0 * leaveAt(dt1);
           if (a0 <= 0.001 && a1 <= 0.001) continue;
-          const x0 = g.sp ? spVal(g.at, g.sp, dt0, W_POS, 'axes') : crisp(g.at), x1 = g.sp ? spVal(g.at, g.sp, dt1, W_POS, 'axes') : crisp(g.at);
+          const x0 = g.sp ? spVal(g.at, g.sp, dt0, W_POS) : crisp(g.at), x1 = g.sp ? spVal(g.at, g.sp, dt1, W_POS) : crisp(g.at);
           lc = pushLine(st, st.lineArr, lc, x0, a.t, x0, a.t + a.h, x1, a.t, x1, a.t + a.h, gridL, a0, a1, lwGrid, 0, 0, 0, 0);
         }
         for (const g of run.ghostGridY) {
           const dt0 = g.age0 + t0s, dt1 = g.age0 + t1s;
           const a0 = g.a0 * leaveAt(dt0), a1 = g.a0 * leaveAt(dt1);
           if (a0 <= 0.001 && a1 <= 0.001) continue;
-          const y0 = g.sp ? spVal(g.at, g.sp, dt0, W_POS, 'axes') : crisp(g.at), y1 = g.sp ? spVal(g.at, g.sp, dt1, W_POS, 'axes') : crisp(g.at);
+          const y0 = g.sp ? spVal(g.at, g.sp, dt0, W_POS) : crisp(g.at), y1 = g.sp ? spVal(g.at, g.sp, dt1, W_POS) : crisp(g.at);
           lc = pushLine(st, st.lineArr, lc, a.l, y0, a.l + a.w, y0, a.l, y1, a.l + a.w, y1, gridL, a0, a1, lwGrid, 0, 0, 0, 0);
         }
       }
@@ -2285,10 +2112,10 @@ const Paint = (() => {
       let sc = 0;
       for (const tk of scene.ticks) {
         const ts = run.ticks.get(tk.key);
-        const x0 = moving && ts?.sx ? spVal(tk.x, ts.sx, t0s, W_POS, 'axes') : tk.x;
-        const y0 = moving && ts?.sy ? spVal(tk.y, ts.sy, t0s, W_POS, 'axes') : tk.y;
-        const x1 = moving && ts?.sx ? spVal(tk.x, ts.sx, t1s, W_POS, 'axes') : tk.x;
-        const y1 = moving && ts?.sy ? spVal(tk.y, ts.sy, t1s, W_POS, 'axes') : tk.y;
+        const x0 = moving && ts?.sx ? spVal(tk.x, ts.sx, t0s, W_POS) : tk.x;
+        const y0 = moving && ts?.sy ? spVal(tk.y, ts.sy, t0s, W_POS) : tk.y;
+        const x1 = moving && ts?.sx ? spVal(tk.x, ts.sx, t1s, W_POS) : tk.x;
+        const y1 = moving && ts?.sy ? spVal(tk.y, ts.sy, t1s, W_POS) : tk.y;
         const a0 = moving && ts?.born ? enterLineAt(t0s) : 1, a1 = moving && ts?.born ? enterLineAt(t1s) : 1;
         sc = pushWordSpr(sc, tickFont, tk.text, false, x0, y0, x1, y1, tk.align, dimL, a0, a1, !moving || (!ts?.sx && !ts?.sy));
       }
@@ -2297,8 +2124,8 @@ const Paint = (() => {
           const dt0 = g.age0 + t0s, dt1 = g.age0 + t1s;
           const a0 = g.a0 * leaveAt(dt0), a1 = g.a0 * leaveAt(dt1);
           if (a0 <= 0.002 && a1 <= 0.002) continue;
-          const x0 = g.sx ? spVal(g.x, g.sx, dt0, W_POS, 'axes') : g.x, y0 = g.sy ? spVal(g.y, g.sy, dt0, W_POS, 'axes') : g.y;
-          const x1 = g.sx ? spVal(g.x, g.sx, dt1, W_POS, 'axes') : g.x, y1 = g.sy ? spVal(g.y, g.sy, dt1, W_POS, 'axes') : g.y;
+          const x0 = g.sx ? spVal(g.x, g.sx, dt0, W_POS) : g.x, y0 = g.sy ? spVal(g.y, g.sy, dt0, W_POS) : g.y;
+          const x1 = g.sx ? spVal(g.x, g.sx, dt1, W_POS) : g.x, y1 = g.sy ? spVal(g.y, g.sy, dt1, W_POS) : g.y;
           sc = pushWordSpr(sc, tickFont, g.text, false, x0, y0, x1, y1, g.align, dimL, a0, a1, !g.sx && !g.sy);
         }
       }
@@ -2710,9 +2537,6 @@ const Paint = (() => {
 
     if (trace.on) trace.frames.push({ t: now, shutter: spanSec * 1000, slices: S, ms: performance.now() - began, moving });
     return finish(scene, began, busy);
-    } finally {
-      activeCurve = prevCurve;
-    }
   }
 
   // ---- Lightweight Canvas2D Painter (Small Thumbnails + WebGL2 Fallback) ----
@@ -3047,9 +2871,6 @@ const Paint = (() => {
       canvas._gl = false;
       return paintBars2D(canvas, bs, now, ov);
     }
-    const prevCurve = activeCurve;
-    if (ov) activeCurve = ov.curve ?? null;
-    try {
     const gl = st.gl, dark = ov?.dark ?? night.matches, pal = ov?.dark !== undefined ? paletteFor(dark) : colours();
     const dpr = ov?.dpr ?? (devicePixelRatio || 1), n = dark ? 1 : 0;
     const bgL = lin(pal.bg), textL = lin(pal.text), dimL = lin(pal.dim), accL = lin(pal.accent), hoverL = lin(pal.hover);
@@ -3405,9 +3226,6 @@ const Paint = (() => {
     stats.painted++;
     stats.ms += performance.now() - began;
     return busy;
-    } finally {
-      activeCurve = prevCurve;
-    }
   }
 
   // Lightweight Canvas2D fallback for bars when WebGL2 is unavailable
@@ -3526,9 +3344,8 @@ const Paint = (() => {
     if (again) wake();
   }
 
-  // ---- Deterministic Offline & Studio Rendering API (virtual clock + pluggable splines) ----
+  // ---- Deterministic Offline & Studio Rendering API (uses exact native BenchHub springs!) ----
   const studio = {
-    compileCurve,
     palette: paletteFor,
     createCanvas(w, h, dpr = 1) {
       const canvas = document.createElement('canvas');
