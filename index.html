@@ -336,8 +336,13 @@ tbody tr.pad:hover td { background: none }
 #cmpbar { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--line); background: Canvas }
 #cmpbar .b { flex: 1; text-align: center; font-weight: 600 }
 #cmpbar .b.primary { background: var(--accent); border-color: var(--accent); color: Canvas }
-#loccustom { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; font-size: 11px }
-#loccustom .lc-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 6px; border-radius: 4px; background: var(--hover) }
+#locmeas { display: flex; flex-direction: column; gap: 6px; min-width: 0 }
+#locmeas .lm-item { display: flex; flex-direction: column; gap: 3px; padding-bottom: 6px; border-bottom: 1px solid var(--line) }
+#locmeas .row2 > .b { flex: none; padding: 1px 6px }
+#locmeas .row2 > .tps { flex: 0 0 76px }
+#locmeas .lm-note { color: var(--dim); font-size: 11px; overflow-wrap: anywhere }
+#locmeas > .b.boxed { align-self: flex-start }
+.form > .lm-label { align-self: start; padding-top: 4px }
 
 /* table */
 table { border-collapse: separate; border-spacing: 0; min-width: 100%; table-layout: fixed; font-variant-numeric: tabular-nums }
@@ -762,10 +767,9 @@ section.scroll { padding: 2px 10px 8px }
           <option value="is:AWQ">AWQ / GPTQ 4-bit · 4.25 bits</option><option value="is:Q3">Q3_K_M · 3.91 bits</option><option value="is:Q2">Q2_K · 3.2 bits</option><option value="is:Q1">IQ1_M · 1.75 bits</option><option value="is:bits">Custom bits</option>
         </optgroup>
       </select><input type="number" step="0.1" min="0" data-loc="bits" class="narrow" aria-label="Bits per weight" title="Bits per weight: any number, 0.1 to 32"></span>
-      <span title="Type the tok/s you really get on one model, speculative decoding and all, and every estimate is scaled to match it, with no limits; Speed × is then ignored">Measured</span><span class="row2"><input data-loc="calModel" list="locmodels" placeholder="optional: model you timed" aria-label="A model you timed"><select data-loc="calQuant" class="narrow" aria-label="Its quantization"><option>Q8</option><option>Q6</option><option>Q5</option><option>Q4</option><option>NVFP4</option><option>MXFP4</option><option>AWQ</option><option>FP8</option><option>BF16</option><option>Q3</option><option>Q2</option><option>Q1</option><option value="bits">bits</option></select><input type="number" step="1" min="0" data-loc="calTps" class="narrow" placeholder="tok/s" aria-label="Its tokens per second"></span>
+      <span class="lm-label" title="The output tok/s you really get, speculative decoding and all, on each model you run. Each shows as measured, and together they fit this rig's memory speed and its fixed cost per token, which every other estimate then uses: one timing sets the overall speed, two or more of different sizes pin both down">Measured</span><div id="locmeas"></div>
     </div>
     <div class="lochead"><label><input type="checkbox" data-loc="fitOnly"> Only show models that fit</label><small id="loccal"></small></div>
-    <div id="loccustom"></div>
     <div class="row2 locask"><button class="b boxed" data-act="locprompt" title="Copy a prompt that has your own LLM interview you, walk you through measuring your power draw and speed, and answer in one line this box reads">Ask your LLM</button><input id="locpaste" type="text" placeholder="then paste its reply, or type: 5090, 400W, 15c" aria-label="Paste your LLM's reply, or a shorthand such as 5090, 400W, 15c"></div>
     <details id="locadv">
       <summary>Tuning</summary>
@@ -774,8 +778,8 @@ section.scroll { padding: 2px 10px 8px }
         <span>Bandwidth</span><span class="row2"><input type="number" step="10" min="10" data-loc="bw" aria-label="Memory bandwidth in GB/s" title="The spec sheet's peak; about 75% of it is taken as reachable"><span class="unit">GB/s, spec sheet</span></span>
         <span>Speed ×</span><span class="row2"><input type="number" step="0.05" min="0" data-loc="spec" aria-label="Speed multiplier" title="Speculative decoding (MTP, EAGLE, a draft model) or a faster engine: 1 when off, 1.3 to 1.8 is typical"><span class="unit">1 = plain decoding</span></span>
         <span>RAM speed</span><span class="row2"><input type="number" step="10" min="10" data-loc="ram_bw" aria-label="System RAM bandwidth in GB/s"><span class="unit">GB/s (dual-channel DDR5 ≈ 80)</span></span>
+        <span>Context</span><span class="row2"><input type="number" step="1024" min="0" data-loc="ctx" aria-label="Context length in tokens" title="The context you run with: a model must fit in VRAM with its KV cache for this many tokens beside it, or spill into RAM"><span class="unit">tokens of KV cache kept</span></span>
       </div>
-      <datalist id="locmodels"></datalist>
       <button class="b boxed" data-act="locreset" title="Back to the default RTX 5090 rig; whether Local is on stays as it is">Reset rig</button>
     </details>
   </section>
